@@ -1,0 +1,24 @@
+[package]
+name = "steam-optimizer"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.95"
+description = "Personal tool: optimize installed Steam games for this PC with an AI agent"
+publish = false
+
+[dependencies]
+eframe = { version = "0.38", default-features = false, features = ["glow", "wayland", "x11", "default_fonts", "links"] }
+# Only here to switch on the symbol fonts (arrows, ticks, warning signs).
+egui = { version = "0.38", default-features = false, features = ["monochrome_emoji_fonts"] }
+egui_extras = { version = "0.38", default-features = false, features = ["image", "file"] }
+image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+
+[dev-dependencies]
+tempfile = "3"
+
+[profile.release]
+opt-level = 2
+strip = true
