@@ -3,10 +3,14 @@
 mod agent;
 mod backup;
 mod fmt;
+mod guides;
 mod install;
 mod monitor;
+mod net;
 mod paths;
+mod proton_install;
 mod sandbox;
+mod saves;
 mod settings;
 mod steam;
 mod sysinfo;
@@ -21,18 +25,26 @@ USAGE:
     steam-optimizer              open the app
     steam-optimizer --list       print installed games and exit
     steam-optimizer --scan       run the system scan, print it as JSON and exit
-    steam-optimizer --propose <appid> [fidelity|performance] [backend]
+    steam-optimizer --propose <appid> [backend]
                                  run the AI agent for one game and print its
                                  proposal as JSON; changes nothing
-    steam-optimizer --analyze <appid> [fidelity|performance] [backend]
+    steam-optimizer --analyze <appid> [backend]
                                  the same, but based on the game's newest
                                  recorded MangoHud session
+    steam-optimizer --path <appid>
+                                 ask the AI for the order to earn the locked
+                                 achievements in, save it and print it
+    steam-optimizer --guide <appid> <achievement id>
+                                 ask the AI how to earn one achievement
     steam-optimizer --session-report <appid>
                                  print what the AI is told about the newest
                                  session, including the game's history
+    steam-optimizer --achievements <appid>
+                                 print the game's achievements and play time
     steam-optimizer --log-stats <file.csv>
                                  summarise a MangoHud log as JSON
-    steam-optimizer --screenshot <out.png> [appid] [optimize|monitor|changes|details]
+    steam-optimizer --screenshot <out.png> [library|pc|settings|setup]
+    steam-optimizer --screenshot <out.png> <appid> [optimize|monitor|changes|details]
                                  open the window on that page, save a
                                  picture of it and quit
     steam-optimizer --help       show this text
@@ -48,6 +60,7 @@ fn main() -> ExitCode {
                     .get(2)
                     .and_then(|a| a.parse().ok())
                     .map(|appid| (appid, args.get(3).cloned())),
+                page: args.get(2).filter(|a| a.parse::<u32>().is_err()).cloned(),
                 screenshot: Some(file.into()),
             }),
             None => {
@@ -68,6 +81,9 @@ fn main() -> ExitCode {
         Some("--propose") => propose(&args[1..], false),
         Some("--analyze") => propose(&args[1..], true),
         Some("--log-stats") => log_stats(args.get(1)),
+        Some("--achievements") => achievements(args.get(1)),
+        Some("--path") => achievement_help(&args[1..]),
+        Some("--guide") => achievement_help(&args[1..]),
         Some("--session-report") => {
             let appid = args.get(1).and_then(|a| a.parse::<u32>().ok());
             let library = steam::scan();
@@ -203,22 +219,14 @@ fn session_report(game: &steam::Game) -> Result<String, String> {
 /// to stdout. Nothing is applied. With `from_session` the proposal is based
 /// on the newest recorded MangoHud session.
 fn propose(args: &[String], from_session: bool) -> ExitCode {
-    use agent::{CancelToken, LogKind, Mode, Request, Task};
+    use agent::{CancelToken, LogKind, Request, Task};
 
     let Some(appid) = args.first().and_then(|a| a.parse::<u32>().ok()) else {
-        eprintln!("usage: steam-optimizer --propose|--analyze <appid> [fidelity|performance] [backend]");
+        eprintln!("usage: steam-optimizer --propose|--analyze <appid> [backend]");
         return ExitCode::from(2);
     };
-    let mode = match args.get(1).map(String::as_str) {
-        None | Some("fidelity") => Mode::Fidelity,
-        Some("performance") => Mode::Performance,
-        Some(other) => {
-            eprintln!("unknown mode: {other} (use fidelity or performance)");
-            return ExitCode::from(2);
-        }
-    };
     let backends = agent::available_backends();
-    let backend = match args.get(2) {
+    let backend = match args.get(1) {
         None => backends.first(),
         Some(wanted) => backends
             .iter()
@@ -235,14 +243,14 @@ fn propose(args: &[String], from_session: bool) -> ExitCode {
     };
     let task = if from_session {
         match session_report(game) {
-            Ok(report) => Task::Monitor { mode, report },
+            Ok(report) => Task::Monitor { report },
             Err(e) => {
                 eprintln!("{e}");
                 return ExitCode::FAILURE;
             }
         }
     } else {
-        Task::Optimize(mode)
+        Task::Optimize
     };
     let Some(workdir) = paths::data_dir().map(|d| d.join("work").join(appid.to_string())) else {
         eprintln!("could not find a data directory (is HOME set?)");
@@ -276,9 +284,10 @@ fn propose(args: &[String], from_session: bool) -> ExitCode {
         anti_cheat,
         sandbox,
         fps_target: saved.fps_target_for(appid),
+        proton: saved.proton.clone(),
         model: saved.model_for(backend.label()),
     };
-    eprintln!("{}: {} for {}", backend.label(), mode.label(), game.name);
+    eprintln!("{}: five levels for {}", backend.label(), game.name);
     let mut log = |line: agent::LogLine| {
         let prefix = match line.kind {
             LogKind::Tool => "  -> ",
@@ -287,7 +296,10 @@ fn propose(args: &[String], from_session: bool) -> ExitCode {
         };
         eprintln!("{prefix}{}", line.text);
     };
-    match backend.run(&request, &mut log, &CancelToken::default()) {
+    match backend
+        .run(&request, &mut log, &CancelToken::default())
+        .and_then(agent::Answer::into_plan)
+    {
         Ok(proposal) => {
             match serde_json::to_string_pretty(&proposal) {
                 Ok(json) => println!("{json}"),
@@ -307,7 +319,7 @@ fn run_gui(start: ui::Start) -> ExitCode {
         viewport: eframe::egui::ViewportBuilder::default()
             .with_title("Steam Optimizer")
             .with_app_id(paths::APP_NAME)
-            .with_inner_size([1180.0, 780.0])
+            .with_inner_size([1360.0, 900.0])
             .with_min_inner_size([520.0, 400.0]),
         ..Default::default()
     };
@@ -321,6 +333,120 @@ fn run_gui(start: ui::Start) -> ExitCode {
         Err(e) => {
             eprintln!("could not start the window: {e}");
             ExitCode::FAILURE
+        }
+    }
+}
+
+/// `--path <appid>` or `--guide <appid> <id>`: ask the AI, save the answer
+/// where the window looks for it, and print it.
+fn achievement_help(args: &[String]) -> ExitCode {
+    use agent::{Answer, CancelToken, Task};
+
+    let library = steam::scan();
+    let Some(game) = args
+        .first()
+        .and_then(|a| a.parse::<u32>().ok())
+        .and_then(|appid| library.games.iter().find(|g| g.appid == appid))
+    else {
+        eprintln!("usage: steam-optimizer --path <appid> | --guide <appid> <achievement id>");
+        return ExitCode::from(2);
+    };
+    let account = steam::config::accounts(&game.steam_root).into_iter().next();
+    let id = account.as_ref().map(|a| a.id.as_str());
+    let Some(list) = steam::achievements::load(&game.steam_root, id, game.appid) else {
+        eprintln!("no achievement data for {} on this PC", game.name);
+        return ExitCode::FAILURE;
+    };
+    let task = match args.get(1) {
+        Some(wanted) => match list.items.iter().find(|a| a.id.eq_ignore_ascii_case(wanted)) {
+            Some(item) => Task::Guide { target: guides::brief(item) },
+            None => {
+                eprintln!("no achievement with id {wanted}; see --achievements {}", game.appid);
+                return ExitCode::FAILURE;
+            }
+        },
+        None => Task::Path { achievements: guides::locked(&list) },
+    };
+    let backends = agent::available_backends();
+    let Some(backend) = backends.first() else {
+        eprintln!("No AI command-line tool found (looked for claude and codex).");
+        return ExitCode::FAILURE;
+    };
+    let model = settings::load().model_for(backend.label());
+    let request = match guides::request(game, task, model) {
+        Ok(request) => request,
+        Err(e) => {
+            eprintln!("{e}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let mut log = |line: agent::LogLine| eprintln!("  {}", line.text);
+    let answer = match backend.run(&request, &mut log, &CancelToken::default()) {
+        Ok(answer) => answer,
+        Err(e) => {
+            eprintln!("{e}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let mut saved = guides::load(game.appid);
+    let json = match (answer, &request.task) {
+        (Answer::Guide(guide), Task::Guide { target }) => {
+            let json = serde_json::to_string_pretty(&guide);
+            saved.guides.insert(target.id.clone(), guide);
+            json
+        }
+        (Answer::Route(route), _) => {
+            let json = serde_json::to_string_pretty(&route);
+            saved.route = Some(route);
+            json
+        }
+        _ => {
+            eprintln!("the answer does not match the question");
+            return ExitCode::FAILURE;
+        }
+    };
+    if let Err(e) = guides::save(game.appid, &saved) {
+        eprintln!("could not save: {e}");
+    }
+    println!("{}", json.unwrap_or_default());
+    ExitCode::SUCCESS
+}
+
+fn achievements(appid: Option<&String>) -> ExitCode {
+    let library = steam::scan();
+    let Some(game) = appid
+        .and_then(|a| a.parse::<u32>().ok())
+        .and_then(|appid| library.games.iter().find(|g| g.appid == appid))
+    else {
+        eprintln!("usage: steam-optimizer --achievements <appid> (see --list)");
+        return ExitCode::from(2);
+    };
+    let account = steam::config::accounts(&game.steam_root).into_iter().next();
+    if let Some(account) = &account {
+        if let Ok(doc) = steam::config::read(&account.localconfig) {
+            let (minutes, last) = steam::config::play_stats(&doc, game.appid);
+            println!("{}: {} min played, last {}", game.name, minutes, fmt::date(last));
+        }
+    }
+    let id = account.as_ref().map(|a| a.id.as_str());
+    match steam::achievements::load(&game.steam_root, id, game.appid) {
+        Some(list) => {
+            println!("{} of {} unlocked", list.unlocked(), list.total());
+            for a in &list.items {
+                println!(
+                    "  [{}] {:<28} {:>6}  {}  {}",
+                    if a.unlocked() { "x" } else { " " },
+                    a.name,
+                    a.global_percent.map_or("-".to_owned(), |p| format!("{p:.1}%")),
+                    a.progress.map_or(String::new(), |(n, t)| format!("{n}/{t}")),
+                    a.description,
+                );
+            }
+            ExitCode::SUCCESS
+        }
+        None => {
+            println!("Steam has no achievement data on disk for this game.");
+            ExitCode::SUCCESS
         }
     }
 }

@@ -92,6 +92,15 @@ pub fn wait_until_closed(timeout: Duration) -> bool {
 
 /// Start Steam again, detached from this app.
 pub fn start(root: &SteamRoot) -> std::io::Result<()> {
+    spawn_steam(root, None)
+}
+
+/// Ask Steam to launch a game (starting Steam first if it is closed).
+pub fn launch_game(root: &SteamRoot, appid: u32) -> std::io::Result<()> {
+    spawn_steam(root, Some(format!("steam://rungameid/{appid}")))
+}
+
+fn spawn_steam(root: &SteamRoot, url: Option<String>) -> std::io::Result<()> {
     let mut command = match root.kind {
         RootKind::Flatpak => {
             let mut c = Command::new("flatpak");
@@ -100,6 +109,7 @@ pub fn start(root: &SteamRoot) -> std::io::Result<()> {
         }
         RootKind::Native | RootKind::Snap => Command::new("steam"),
     };
+    command.args(url);
     use std::os::unix::process::CommandExt;
     command
         .stdin(Stdio::null())
@@ -212,6 +222,16 @@ pub fn launch_options(doc: &Document, appid: u32) -> Option<String> {
         .str_at("LaunchOptions")
         .filter(|s| !s.is_empty())
         .map(str::to_owned)
+}
+
+/// Minutes played and the time of the last session (Unix seconds), from a
+/// parsed `localconfig.vdf`. Steam updates these when a game exits.
+pub fn play_stats(doc: &Document, appid: u32) -> (u64, u64) {
+    let Some(app) = app_block(doc, &LAUNCH_OPTIONS_PATH, appid) else {
+        return (0, 0);
+    };
+    let number = |key: &str| app.str_at(key).and_then(|v| v.parse::<u64>().ok()).unwrap_or(0);
+    (number("Playtime"), number("LastPlayed"))
 }
 
 /// Set (or with `None`, clear) a game's launch options. Returns false if

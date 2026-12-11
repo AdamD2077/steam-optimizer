@@ -13,6 +13,7 @@ use crate::agent::Task;
 use crate::backup::{Change, ChangeKind};
 use crate::monitor::{self, LogFile, Stats};
 use crate::steam::config::{self, Setting};
+use crate::steam::launch::{self, Tweak};
 use crate::steam::Game;
 use crate::{fmt, paths};
 
@@ -32,16 +33,27 @@ pub struct View {
     logs: Vec<(LogFile, Result<Stats, String>)>,
 }
 
+/// One change to a game's launch options.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Launch {
+    /// Session logging on or off.
+    Recording(bool),
+    /// One launch switch on or off.
+    Tweak(Tweak, bool),
+}
+
 /// Something the user clicked in the section.
 pub enum Action {
-    /// Switch logging on or off.
-    Set(bool),
-    /// Close Steam first, then switch logging on or off.
-    CloseSteamAndSet(bool),
+    /// Change the launch options.
+    Set(Launch),
+    /// Close Steam first, then change them.
+    CloseSteamAndSet(Launch),
     CancelPrompt,
     Refresh,
     /// Start an agent round from the session at this index.
     Analyze(usize),
+    /// Have the AI read every session when it ends, or not.
+    AutoAnalyze(bool),
 }
 
 impl App {
@@ -81,14 +93,15 @@ impl App {
 
     /// Write launch options with logging switched on or off. If Steam is
     /// running, ask first instead.
-    pub(super) fn set_monitoring(&mut self, appid: u32, on: bool) {
+    pub(super) fn set_monitoring(&mut self, appid: u32, change: Launch) {
         self.monitor_prompt = None;
-        self.monitor_error = self.try_set_monitoring(appid, on).err();
+        self.monitor_error = self.try_set_monitoring(appid, change).err();
+        self.reload_monitor(appid);
         self.refresh_review(appid);
         self.reload_changes();
     }
 
-    fn try_set_monitoring(&mut self, appid: u32, on: bool) -> Result<(), String> {
+    fn try_set_monitoring(&mut self, appid: u32, change: Launch) -> Result<(), String> {
         let steam = self.steam_context(appid);
         let files = steam
             .files
@@ -97,20 +110,25 @@ impl App {
         let store = self.store.as_ref().ok_or("could not find a data directory")?;
         let (current, _) = files.current(appid).map_err(|e| e.to_string())?;
         let old = current.as_deref().unwrap_or_default();
-        let new = if on {
-            let dir = monitor::log_dir(appid).map_err(|e| e.to_string())?;
-            // MangoHud does not create the folder itself.
-            fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
-            monitor::enable(old, &dir).map_err(|e| e.to_string())?
-        } else {
-            monitor::disable(old)
+        let new = match change {
+            Launch::Recording(true) => {
+                let dir = monitor::log_dir(appid).map_err(|e| e.to_string())?;
+                // MangoHud does not create the folder itself.
+                fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+                monitor::enable(old, &dir).map_err(|e| e.to_string())?
+            }
+            Launch::Recording(false) => monitor::disable(old),
+            // HDR only works through the Wayland driver.
+            Launch::Tweak(Tweak::Hdr, true) => launch::set(&launch::set(old, Tweak::Hdr, true), Tweak::Wayland, true),
+            Launch::Tweak(Tweak::Wayland, false) => launch::set(&launch::set(old, Tweak::Hdr, false), Tweak::Wayland, false),
+            Launch::Tweak(tweak, on) => launch::set(old, tweak, on),
         };
         if new == old {
             return Ok(());
         }
         if config::is_running() {
             // Steam would overwrite the change on exit; let the user choose.
-            self.monitor_prompt = Some((appid, on));
+            self.monitor_prompt = Some((appid, change));
             return Ok(());
         }
         let setting = Setting::LaunchOptions((!new.is_empty()).then(|| new.clone()));
@@ -173,8 +191,33 @@ impl App {
             changes: &changes,
             others: &others,
         });
-        let task = Task::Monitor { mode: self.mode, report };
+        let task = Task::Monitor { report };
         self.start_run(game, task, ctx);
+    }
+
+    /// A recorded session has just ended: show it, and have the AI read it
+    /// unless the user switched that off or it cannot run right now.
+    pub(super) fn session_ended(&mut self, appid: u32, seconds: f64, ctx: &egui::Context) {
+        let shown = self.monitor.as_ref().is_some_and(|view| view.appid == appid);
+        let busy = self.session.as_ref().is_some_and(|session| session.is_running());
+        let can_analyze = !self.settings.manual_analysis
+            && seconds >= SHORT_SESSION_SECONDS
+            && !busy
+            && self.scan.is_some()
+            && !self.backends.is_empty();
+        if can_analyze {
+            if let Some(game) = self.find_game(appid) {
+                self.reload_monitor(appid);
+                self.analyze_session(&game, 0, ctx);
+                return;
+            }
+        }
+        if shown {
+            self.reload_monitor(appid);
+        }
+        if let Some(info) = self.info.get_mut(&appid) {
+            info.new_session = true;
+        }
     }
 
     pub(super) fn monitor_action(&mut self, game: &Game, action: Action, ctx: &egui::Context) {
@@ -186,8 +229,15 @@ impl App {
             }
             Action::CancelPrompt => self.monitor_prompt = None,
             Action::Refresh => self.reload_monitor(game.appid),
+            Action::AutoAnalyze(on) => {
+                self.settings.manual_analysis = !on;
+                crate::settings::save(&self.settings);
+            }
             Action::Analyze(index) => {
                 self.analyze_session(game, index, ctx);
+                if let Some(info) = self.info.get_mut(&game.appid) {
+                    info.new_session = false;
+                }
                 // The run and its proposal are shown on the Optimize tab.
                 self.game_tab = (game.appid, GameTab::Optimize);
             }
@@ -195,17 +245,277 @@ impl App {
     }
 }
 
-/// The Monitor tab: three steps, from switching recording on to analyzing
-/// a session.
+/// The Monitor panel of the Optimize page: the newest recorded session at
+/// a glance, the AI's finding, and the switch that records every session.
+pub fn panel(app: &mut App, ui: &mut Ui, game: &Game, finding: Option<&str>, running: bool) {
+    if app.monitor.as_ref().is_none_or(|view| view.appid != game.appid) {
+        app.reload_monitor(game.appid);
+    }
+    let mut action = None;
+    theme::card(ui, |ui| {
+        ui.spacing_mut().item_spacing.y = 14.0;
+        ui.label(
+            RichText::new("MONITOR · LAST SESSION")
+                .font(theme::mono(12.0))
+                .color(theme::MUTED),
+        );
+        let mangohud = app.scan.as_ref().is_some_and(|scan| scan.tools.mangohud.installed);
+        if app.scan.is_some() && !mangohud {
+            ui.colored_label(
+                theme::AMBER,
+                "MangoHud is missing. Install it in My PC.",
+            );
+            return;
+        }
+        let Some(view) = &app.monitor else { return };
+        let busy = app.steam_closing.is_some();
+        match view.logs.first() {
+            Some((file, Ok(stats))) => {
+                // The session before this one, to show what changed.
+                let before = view.logs.get(1).and_then(|(file, stats)| Some((file, stats.as_ref().ok()?)));
+                let old = before.map(|(_, stats)| stats);
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 28.0;
+                    // A 1% low far under the average is felt as stutter.
+                    let uneven = stats.fps_low_1 < stats.fps_avg * 0.6;
+                    panel_figure(ui, stats.fps_avg, old.map(|s| s.fps_avg), "avg FPS", theme::TEXT);
+                    let low_color = if uneven { theme::AMBER } else { theme::TEXT };
+                    panel_figure(ui, stats.fps_low_1, old.map(|s| s.fps_low_1), "1% low", low_color);
+                });
+                frame_time_graph(ui, stats, old);
+                if let Some((file, _)) = before {
+                    let text = format!("VS {}", fmt::date_time(file.modified).to_uppercase());
+                    ui.label(RichText::new(text).font(theme::mono(11.0)).color(theme::MUTED))
+                        .on_hover_text("The grey line and the percentages compare with the session before this one");
+                }
+                ui.scope(|ui| {
+                    ui.spacing_mut().item_spacing.y = 6.0;
+                    if let Some(load) = stats.gpu_load_avg {
+                        meter(ui, "GPU", load, "Average graphics card load");
+                    }
+                    if let Some(load) = stats.cpu_load_avg {
+                        meter(ui, "CPU", load, "Average processor load");
+                    }
+                });
+                if let Some(finding) = finding {
+                    ui.label(RichText::new(finding).font(theme::semibold(14.5)).color(theme::AMBER));
+                }
+                let mut facts = vec![fmt::date_time(file.modified), fmt::elapsed(stats.duration_s as u64)];
+                if let Some(vram) = stats.vram_used_max_gb {
+                    facts.push(format!("VRAM {vram:.1} GB"));
+                }
+                ui.label(RichText::new(facts.join(" · ")).font(theme::mono(11.0)).color(theme::MUTED))
+                    .on_hover_text("When it was recorded, how long you played, and the most video memory used");
+                let can_analyze = !running && app.scan.is_some() && !app.backends.is_empty();
+                let analyze = ui
+                    .add_enabled(can_analyze, egui::Button::new("Analyze this session"))
+                    .on_hover_text("The AI reads the recording and proposes fixes for you to review");
+                if analyze.clicked() {
+                    action = Some(Action::Analyze(0));
+                }
+            }
+            Some((_, Err(error))) => {
+                ui.colored_label(theme::RED, error);
+            }
+            None => {
+                if let Some(finding) = finding {
+                    ui.label(RichText::new(finding).font(theme::semibold(14.5)).color(theme::AMBER));
+                }
+                no_session(ui);
+            }
+        }
+        match &view.launch {
+            Err(error) => {
+                ui.colored_label(theme::RED, error);
+            }
+            Ok(options) => {
+                let mut on = monitor::is_enabled(options.as_deref().unwrap_or_default());
+                let switch = ui
+                    .add_enabled_ui(!busy, |ui| theme::toggle(ui, &mut on, "Record sessions"))
+                    .inner
+                    .on_hover_text(
+                        "MangoHud logs every frame while you play. This adds a prefix to the \
+                         game's Steam launch options and keeps the options you already have.",
+                    );
+                if switch.changed() {
+                    action = Some(Action::Set(Launch::Recording(on)));
+                }
+                let mut auto = !app.settings.manual_analysis;
+                let analysis = theme::toggle(ui, &mut auto, "AI analysis after each session")
+                    .on_hover_text(
+                        "When a recorded session of a minute or more ends, the AI reads it and \
+                         proposes fixes. Nothing is applied until you review them and press Apply.",
+                    );
+                if analysis.changed() {
+                    action = Some(Action::AutoAnalyze(auto));
+                }
+                // Switches for how Steam starts the game.
+                let current = options.as_deref().unwrap_or_default();
+                let gamemode = app.scan.as_ref().is_some_and(|scan| scan.tools.gamemode.installed);
+                ui.add_space(2.0);
+                ui.label(RichText::new("LAUNCH").font(theme::mono(12.0)).color(theme::MUTED));
+                for tweak in Tweak::ALL {
+                    if (tweak.needs_proton() && game.compatdata.is_none()) || (tweak == Tweak::GameMode && !gamemode) {
+                        continue;
+                    }
+                    let mut on = launch::is_on(current, tweak);
+                    let switch = ui
+                        .add_enabled_ui(!busy, |ui| theme::toggle(ui, &mut on, tweak.label()))
+                        .inner
+                        .on_hover_text(tweak.hint());
+                    if switch.changed() {
+                        action = Some(Action::Set(Launch::Tweak(tweak, on)));
+                    }
+                }
+                if !current.is_empty() {
+                    let line = ui
+                        .add(
+                            egui::Label::new(RichText::new(current).font(theme::mono(11.0)).color(theme::MUTED))
+                                .truncate()
+                                .sense(egui::Sense::click()),
+                        )
+                        .on_hover_cursor(egui::CursorIcon::PointingHand)
+                        .on_hover_text(format!("{current}\n\nClick to copy"));
+                    if line.clicked() {
+                        ui.ctx().copy_text(current.to_owned());
+                    }
+                }
+            }
+        }
+        if let Some((_, on)) = app.monitor_prompt.filter(|(appid, _)| *appid == game.appid && !busy) {
+            theme::notice(ui, theme::AMBER, |ui| {
+                ui.label(RichText::new("Steam is running").strong());
+                ui.label("This can only be changed while Steam is closed.")
+                    .on_hover_text("Steam saves launch options when it exits.");
+                ui.horizontal_wrapped(|ui| {
+                    let label = "Close Steam and save";
+                    if ui.add(theme::primary(label)).clicked() {
+                        action = Some(Action::CloseSteamAndSet(on));
+                    }
+                    if ui.button("Cancel").clicked() {
+                        action = Some(Action::CancelPrompt);
+                    }
+                });
+            });
+        }
+        if let Some(error) = &app.monitor_error {
+            ui.colored_label(theme::RED, error);
+        }
+    });
+    if let Some(action) = action {
+        app.pending_action = Some(optimize::Action::Monitor(action));
+    }
+}
+
+/// A flat line where the frame-time graph will be.
+fn no_session(ui: &mut Ui) {
+    let (rect, response) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 84.0), egui::Sense::hover());
+    let painter = ui.painter();
+    let y = rect.bottom() - 18.0;
+    let line = [egui::pos2(rect.left(), y), egui::pos2(rect.right(), y)];
+    painter.extend(egui::Shape::dashed_line(&line, egui::Stroke::new(1.5, theme::LINE_STRONG), 6.0, 6.0));
+    painter.text(
+        egui::pos2(rect.center().x, rect.top() + 26.0),
+        egui::Align2::CENTER_CENTER,
+        "No session yet",
+        theme::semibold(14.5),
+        theme::MUTED,
+    );
+    response.on_hover_text("Turn on Record sessions, play for a few minutes, then quit the game.");
+}
+
+/// "GPU ▬▬▬▬▬▬── 78%": a load as a bar.
+fn meter(ui: &mut Ui, label: &str, percent: f64, hover: &str) {
+    let (rect, response) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 16.0), egui::Sense::hover());
+    let painter = ui.painter();
+    let font = theme::mono(11.0);
+    painter.text(rect.left_center(), egui::Align2::LEFT_CENTER, label, font.clone(), theme::MUTED);
+    painter.text(rect.right_center(), egui::Align2::RIGHT_CENTER, format!("{percent:.0}%"), font, theme::TEXT);
+    let track = egui::Rect::from_min_max(
+        egui::pos2(rect.left() + 38.0, rect.center().y - 3.0),
+        egui::pos2(rect.right() - 44.0, rect.center().y + 3.0),
+    );
+    let radius = egui::CornerRadius::same(3);
+    painter.rect_filled(track, radius, theme::RAISED);
+    let share = (percent / 100.0).clamp(0.0, 1.0) as f32;
+    let mut filled = track;
+    filled.set_width(track.width() * share);
+    painter.rect_filled(filled, radius, theme::ACCENT);
+    response.on_hover_text(hover);
+}
+
+/// A large number over its label.
+fn panel_figure(ui: &mut Ui, value: f64, before: Option<f64>, label: &str, color: egui::Color32) {
+    ui.vertical(|ui| {
+        ui.spacing_mut().item_spacing.y = 4.0;
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 8.0;
+            ui.label(RichText::new(format!("{value:.0}")).font(theme::mono(32.0)).color(color));
+            if let Some(percent) = before.and_then(|before| change(before, value)) {
+                let (text, color) = match percent {
+                    p if p > 0 => (format!("+{p}%"), theme::GREEN),
+                    p if p < 0 => (format!("{p}%"), theme::RED),
+                    _ => ("=".to_owned(), theme::MUTED),
+                };
+                theme::badge(ui, &text, color);
+            }
+        });
+        ui.label(RichText::new(label).size(12.0).color(theme::MUTED));
+    });
+}
+
+/// Whole percent from `before` to `now`; nothing when there is no base.
+fn change(before: f64, now: f64) -> Option<i64> {
+    (before > 0.0 && now.is_finite()).then(|| ((now - before) / before * 100.0).round() as i64)
+}
+
+/// The slowest frame time in each slice of a session.
+fn frame_times(stats: &Stats) -> Vec<f64> {
+    stats
+        .timeline
+        .iter()
+        .filter(|bucket| bucket.fps_min > 0.0)
+        .map(|bucket| 1000.0 / bucket.fps_min)
+        .collect()
+}
+
+/// The slowest frame time in each slice of the session, as a line, over
+/// the session before it in grey.
+fn frame_time_graph(ui: &mut Ui, stats: &Stats, before: Option<&Stats>) {
+    let size = egui::vec2(ui.available_width(), 100.0);
+    let (rect, response) = ui.allocate_exact_size(size, egui::Sense::hover());
+    let times = frame_times(stats);
+    if times.len() < 2 {
+        return;
+    }
+    let old = before.map(frame_times).filter(|old| old.len() >= 2).unwrap_or_default();
+    let worst = times.iter().copied().fold(0.0, f64::max);
+    // One scale for both lines, so higher always means slower.
+    let top = old.iter().copied().fold(worst, f64::max) * 1.15;
+    let line = |times: &[f64]| -> Vec<egui::Pos2> {
+        times
+            .iter()
+            .enumerate()
+            .map(|(i, time)| {
+                let x = rect.left() + rect.width() * i as f32 / (times.len() - 1) as f32;
+                egui::pos2(x, rect.bottom() - rect.height() * (time / top) as f32)
+            })
+            .collect()
+    };
+    if !old.is_empty() {
+        ui.painter().add(egui::Shape::line(line(&old), egui::Stroke::new(1.5, theme::LINE_STRONG)));
+    }
+    ui.painter().add(egui::Shape::line(line(&times), egui::Stroke::new(2.0, theme::ACCENT)));
+    response.on_hover_text(format!("Slowest frame in each part of the session. Worst: {worst:.1} ms."));
+}
+
+/// Every recorded session: three steps, from switching recording on to
+/// analyzing a session.
 pub fn show(app: &mut App, ui: &mut Ui, game: &Game) {
     let mangohud = app.scan.as_ref().is_some_and(|scan| scan.tools.mangohud.installed);
     if app.scan.is_some() && !mangohud {
         theme::notice(ui, theme::AMBER, |ui| {
-            ui.label(RichText::new("MangoHud is not installed").strong());
-            ui.label(
-                "Monitor uses MangoHud to record how the game runs. Install it from the \
-                 My PC page (Ctrl+2), then come back.",
-            );
+            ui.label(RichText::new("MangoHud is missing. Install it in My PC.").strong());
         });
         return;
     }
@@ -218,11 +528,6 @@ pub fn show(app: &mut App, ui: &mut Ui, game: &Game) {
     let recording = matches!(&view.launch, Ok(options) if monitor::is_enabled(options.as_deref().unwrap_or_default()));
     let has_sessions = !view.logs.is_empty();
 
-    ui.weak(
-        "Auto optimize works from research. Monitor works from how the game really runs on \
-         this PC: record a session, then let the AI read it and propose the next round.",
-    );
-
     theme::card(ui, |ui| {
         theme::step(ui, 1, recording, "Turn on recording");
         match &view.launch {
@@ -231,18 +536,14 @@ pub fn show(app: &mut App, ui: &mut Ui, game: &Game) {
             }
             Ok(options) => {
                 let options = options.as_deref().unwrap_or_default();
-                ui.label(
-                    "MangoHud logs every frame while you play. This adds a prefix to the \
-                     game's Steam launch options and keeps the options you already have.",
-                );
                 ui.horizontal(|ui| {
                     if recording {
                         theme::badge(ui, "Recording is on", theme::GREEN);
                         if ui.add_enabled(!busy, egui::Button::new("Turn off")).clicked() {
-                            action = Some(Action::Set(false));
+                            action = Some(Action::Set(Launch::Recording(false)));
                         }
                     } else if ui.add_enabled(!busy, theme::primary("Turn on recording")).clicked() {
-                        action = Some(Action::Set(true));
+                        action = Some(Action::Set(Launch::Recording(true)));
                     }
                 });
                 if !recording {
@@ -261,13 +562,9 @@ pub fn show(app: &mut App, ui: &mut Ui, game: &Game) {
         }
         if let Some((_, on)) = app.monitor_prompt.filter(|(appid, _)| *appid == game.appid && !busy) {
             theme::notice(ui, theme::AMBER, |ui| {
-                ui.label(RichText::new("Steam is running").strong());
-                ui.label(
-                    "Steam writes its launch options out when it exits, so a change made now \
-                     would be lost. It can only be saved while Steam is closed.",
-                );
+                ui.label(RichText::new("Steam must be closed to save this").strong());
                 ui.horizontal(|ui| {
-                    let label = if on { "Close Steam and turn on" } else { "Close Steam and turn off" };
+                    let label = "Close Steam and save";
                     if ui.add(theme::primary(label)).clicked() {
                         action = Some(Action::CloseSteamAndSet(on));
                     }
@@ -284,10 +581,7 @@ pub fn show(app: &mut App, ui: &mut Ui, game: &Game) {
 
     theme::card(ui, |ui| {
         theme::step(ui, 2, has_sessions, "Play the game");
-        ui.label(
-            "Start it from Steam as usual and play for at least a few minutes, ideally in a \
-             demanding area. Then quit the game.",
-        );
+        ui.label(RichText::new("A few minutes in a demanding area, then quit.").color(theme::MUTED));
         if recording && !has_sessions {
             ui.horizontal(|ui| {
                 ui.weak("No session recorded yet.");
@@ -316,14 +610,9 @@ pub fn show(app: &mut App, ui: &mut Ui, game: &Game) {
             ui.colored_label(theme::RED, error);
         }
         if !has_sessions {
-            ui.weak("Your recorded sessions will appear here.");
+            ui.weak("No sessions yet.");
             return;
         }
-        ui.label(format!(
-            "Pick a session. The AI reads its numbers and proposes the next changes for the \
-             {} goal; you review them on the Optimize tab.",
-            app.mode.label()
-        ));
         let running = app.session.as_ref().is_some_and(optimize::Session::is_running);
         let can_analyze = !running && app.scan.is_some() && !app.backends.is_empty();
         for (index, (file, stats)) in view.logs.iter().enumerate() {

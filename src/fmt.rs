@@ -41,6 +41,28 @@ pub fn date(unix: u64) -> String {
     format!("{y:04}-{m:02}-{d:02}")
 }
 
+/// "today", "yesterday", "5 days ago", then the date.
+pub fn ago(unix: u64, now: u64) -> String {
+    if unix == 0 {
+        return "never".to_owned();
+    }
+    match (now / 86_400).saturating_sub(unix / 86_400) {
+        0 => "today".to_owned(),
+        1 => "yesterday".to_owned(),
+        days @ 2..=13 => format!("{days} days ago"),
+        _ => date(unix),
+    }
+}
+
+/// Play time: "45 min", "31 h".
+pub fn play_time(minutes: u64) -> String {
+    if minutes < 60 {
+        format!("{minutes} min")
+    } else {
+        format!("{} h", (minutes + 30) / 60)
+    }
+}
+
 /// "20261208-183705" (UTC): sortable, and safe as a folder name.
 pub fn stamp(unix: u64) -> String {
     let (y, m, d, h, min) = civil(unix);
@@ -70,6 +92,18 @@ pub fn refresh(hz: f64) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn relative_days_and_play_time() {
+        let now = 20_000 * 86_400 + 3_600;
+        assert_eq!(ago(0, now), "never");
+        assert_eq!(ago(now - 600, now), "today");
+        assert_eq!(ago(now - 86_400, now), "yesterday");
+        assert_eq!(ago(now - 5 * 86_400, now), "5 days ago");
+        assert_eq!(ago(now - 40 * 86_400, now), date(now - 40 * 86_400));
+        assert_eq!(play_time(45), "45 min");
+        assert_eq!(play_time(1860), "31 h");
+    }
+
     use super::*;
 
     #[test]

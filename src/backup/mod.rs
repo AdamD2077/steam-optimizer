@@ -71,6 +71,13 @@ fn registry_edit_is_sane(before: &str, after: &str) -> bool {
         && keys(before) == keys(after)
 }
 
+/// Whether a file could be a settings file, by its name: a known text
+/// config format or a game's own extension, never a program, library,
+/// save or other game data.
+pub fn may_be_config(file: &Path) -> bool {
+    classify(file).is_some()
+}
+
 fn classify(file: &Path) -> Option<Kind> {
     if is_user_registry(file) {
         // Never created, and only edited as the text file it is.
@@ -234,6 +241,23 @@ pub fn check_target(file: &Path, allowed_roots: &[&Path]) -> Result<PathBuf, Bac
         return Err(BackupError::OutsideGame(file.to_owned()));
     }
     Ok(resolved)
+}
+
+/// The text of a settings file the app may edit, or `None` if it may not
+/// be touched or cannot be read.
+pub fn read_target(file: &Path, allowed_roots: &[&Path]) -> Option<String> {
+    let file = check_target(file, allowed_roots).ok()?;
+    read_text(&file).ok()
+}
+
+/// Whether `text` holds `wanted` exactly once, allowing for different
+/// whitespace at the ends of its lines.
+pub fn holds(text: &str, wanted: &str) -> bool {
+    match text.matches(wanted).count() {
+        1 => true,
+        0 => loosen(text, wanted, wanted).is_some(),
+        _ => false,
+    }
 }
 
 /// Read a config file, refusing anything that is not small UTF-8 text.

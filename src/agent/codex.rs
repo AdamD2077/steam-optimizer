@@ -12,7 +12,7 @@ use std::path::PathBuf;
 use serde_json::Value;
 
 use super::cli::{self, Invocation};
-use super::{proposal, prompt, AgentError, Backend, CancelToken, LogKind, LogLine, Proposal, Request};
+use super::{proposal, prompt, AgentError, Answer, Backend, CancelToken, LogKind, LogLine, Request};
 use crate::{paths, sandbox};
 
 const SCHEMA_FILE: &str = "proposal-schema.json";
@@ -81,10 +81,10 @@ impl Backend for Codex {
         request: &Request,
         log: &mut dyn FnMut(LogLine),
         cancel: &CancelToken,
-    ) -> Result<Proposal, AgentError> {
+    ) -> Result<Answer, AgentError> {
         let schema = request.workdir.join(SCHEMA_FILE);
         let answer = request.workdir.join(ANSWER_FILE);
-        fs::write(&schema, proposal::SCHEMA)
+        fs::write(&schema, request.task.schema())
             .map_err(|e| AgentError::Setup(format!("{}: {e}", schema.display())))?;
         // A stale answer from an earlier run must never be mistaken for this one.
         match fs::remove_file(&answer) {
@@ -109,7 +109,7 @@ impl Backend for Codex {
         let stderr = cli::run(&invocation, cancel, &mut |line| {
             stream.line(line).into_iter().for_each(&mut *log);
         })?;
-        stream.finish(fs::read_to_string(&answer).ok(), &stderr)
+        request.task.parse(stream.finish(fs::read_to_string(&answer).ok(), &stderr)?)
     }
 }
 
@@ -194,12 +194,13 @@ impl Stream {
         }
     }
 
-    fn finish(self, answer_file: Option<String>, stderr: &str) -> Result<Proposal, AgentError> {
+    /// The agent's JSON answer, not yet checked.
+    fn finish(self, answer_file: Option<String>, stderr: &str) -> Result<Value, AgentError> {
         let answer = answer_file
             .filter(|text| !text.trim().is_empty())
             .or(self.last_message);
         match answer {
-            Some(text) => proposal::from_text(&text),
+            Some(text) => proposal::value_from_text(&text),
             None => Err(AgentError::NoProposal(
                 self.error.unwrap_or_else(|| stderr.to_owned()),
             )),
@@ -210,7 +211,7 @@ impl Stream {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::agent::{Mode, Task};
+    use crate::agent::Task;
     use crate::steam::GamePaths;
 
     fn feed(lines: &[&str]) -> (Stream, Vec<LogLine>) {
@@ -249,21 +250,21 @@ mod tests {
     #[test]
     fn answer_file_wins_over_the_last_message() {
         let (stream, log) = feed(&[
-            r#"{"type":"item.completed","item":{"id":"i","type":"agent_message","text":"{\"summary\":\"from stream\"}"}}"#,
+            r#"{"type":"item.completed","item":{"id":"i","type":"agent_message","text":"{\"finding\":\"from stream\",\"levels\":[{},{},{},{},{}]}"}}"#,
         ]);
         assert_eq!(log, [LogLine::new(LogKind::Info, "Writing the proposal…")]);
         let p = stream
-            .finish(Some(r#"{"summary":"from file"}"#.into()), "")
+            .finish(Some(r#"{"finding":"from file","levels":[{},{},{},{},{}]}"#.into()), "")
             .expect("proposal");
-        assert_eq!(p.summary, "from file");
+        assert_eq!(p["finding"], "from file");
     }
 
     #[test]
     fn falls_back_to_the_last_message_then_to_the_error() {
         let (stream, _) = feed(&[
-            r#"{"type":"item.completed","item":{"id":"i","type":"agent_message","text":"{\"summary\":\"from stream\"}"}}"#,
+            r#"{"type":"item.completed","item":{"id":"i","type":"agent_message","text":"{\"finding\":\"from stream\",\"levels\":[{},{},{},{},{}]}"}}"#,
         ]);
-        assert_eq!(stream.finish(Some("  ".into()), "").expect("proposal").summary, "from stream");
+        assert_eq!(stream.finish(Some("  ".into()), "").expect("proposal")["finding"], "from stream");
 
         let (stream, log) = feed(&[r#"{"type":"turn.failed","error":{"message":"usage limit reached"}}"#]);
         assert_eq!(log, [LogLine::new(LogKind::Error, "usage limit reached")]);
@@ -281,7 +282,7 @@ mod tests {
         let request = Request {
             appid: 1,
             game_name: "Game".into(),
-            task: Task::Optimize(Mode::Performance),
+            task: Task::Optimize,
             scan_json: "{}".into(),
             paths: GamePaths::default(),
             workdir: "/tmp/work".into(),
@@ -292,6 +293,7 @@ mod tests {
                 runtime_dir: None,
             },
             fps_target: None,
+            proton: None,
             model: None,
         };
         let inv = Codex { program: "/usr/bin/codex".into() }.invocation(&request);

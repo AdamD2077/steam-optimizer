@@ -105,6 +105,9 @@ pub struct Tools {
     /// Needed for the agent's sandbox.
     #[serde(default)]
     pub bubblewrap: Tool,
+    /// Backs up save games.
+    #[serde(default)]
+    pub ludusavi: Tool,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -160,6 +163,7 @@ pub fn scan(gl: &GlInfo) -> SystemScan {
             gamescope: detect_tool("gamescope", &["--version"]),
             gamemode: detect_tool("gamemoded", &["--version"]),
             bubblewrap: detect_tool("bwrap", &["--version"]),
+            ludusavi: detect_tool("ludusavi", &["--version"]),
         },
     }
 }

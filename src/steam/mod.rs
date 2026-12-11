@@ -1,8 +1,10 @@
 //! Steam discovery: install roots, library folders, installed games, cover
 //! art and Proton builds.
 
+pub mod achievements;
 pub mod anticheat;
 pub mod config;
+pub mod launch;
 mod game_paths;
 pub mod vdf;
 
@@ -372,6 +374,45 @@ pub fn scan_roots(roots: Vec<SteamRoot>) -> Scan {
         .sort_by_cached_key(|g| (g.name.to_lowercase(), g.appid));
     out.valve_proton.sort_by(|a, b| a.name.cmp(&b.name));
     out
+}
+
+/// The wide pictures Steam caches for a game: the banner behind the title
+/// and the 460x215 capsule.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Artwork {
+    pub hero: Option<PathBuf>,
+    pub header: Option<PathBuf>,
+}
+
+pub fn find_artwork(steam_root: &Path, appid: u32) -> Artwork {
+    let cache = steam_root.join("appcache/librarycache");
+    let app_dir = cache.join(appid.to_string());
+    let mut files = Vec::new();
+    for entry in fs::read_dir(&app_dir).into_iter().flatten().flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            files.extend(fs::read_dir(&path).into_iter().flatten().flatten().map(|e| e.path()));
+        } else {
+            files.push(path);
+        }
+    }
+    files.sort();
+    let pick = |names: &[&str]| {
+        names.iter().find_map(|wanted| {
+            files
+                .iter()
+                .find(|f| f.file_name().and_then(|n| n.to_str()) == Some(*wanted))
+                .cloned()
+                .or_else(|| {
+                    let flat = cache.join(format!("{appid}_{wanted}"));
+                    flat.is_file().then_some(flat)
+                })
+        })
+    };
+    Artwork {
+        hero: pick(&["library_hero.jpg"]),
+        header: pick(&["header.jpg", "library_header.jpg"]),
+    }
 }
 
 /// Locate cover art in Steam's local cache. Steam has used three layouts:

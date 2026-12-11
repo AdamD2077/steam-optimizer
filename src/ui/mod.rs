@@ -1,23 +1,32 @@
-//! The egui front end: a library grid, a page per game and the "My PC" page.
+//! The egui front end: Home, the library grid, a page per game and the
+//! "My PC" page, inside a shared top and bottom bar.
 
 mod game;
+mod game_page;
+mod home;
 mod library;
 mod monitor;
 mod my_pc;
 mod optimize;
+mod path;
+mod settings_page;
+mod setup;
 mod theme;
 
+use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use eframe::egui::{self, Key, Modifiers};
 
-use crate::agent::{self, Backend, Mode};
+use crate::agent::{self, Backend};
 use crate::backup::{self, Change};
 use crate::install::{self, Package};
+use crate::net::{Done, Fetcher, Job, Tint};
+use crate::steam::achievements::{self, Achievements};
 use crate::steam::{self, GamePaths};
 use crate::paths;
 use crate::settings::{self, Settings};
@@ -25,11 +34,41 @@ use crate::sysinfo::{self, GlInfo, SystemScan};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Page {
+    Home,
     Library,
-    /// A game page, by appid.
+    /// A game's page, by appid: play, and its achievements.
     Game(u32),
+    /// A game's Optimize, Monitor, Changes and Details tabs.
+    Tools(u32),
     MyPc,
+    Settings,
 }
+
+/// A GE-Proton download and install running on a worker thread.
+struct ProtonJob {
+    /// Which project's build it is.
+    label: &'static str,
+    /// Bytes downloaded so far, and the size of the whole download (0
+    /// until GitHub has answered).
+    done: Arc<AtomicU64>,
+    total: Arc<AtomicU64>,
+    rx: Receiver<Result<String, String>>,
+}
+
+impl ProtonJob {
+    /// "Downloading 43%", or what it is doing otherwise.
+    fn status(&self) -> String {
+        let (done, total) = (self.done.load(Ordering::Relaxed), self.total.load(Ordering::Relaxed));
+        match total {
+            0 => "Looking for the newest build…".to_owned(),
+            _ if done >= total => "Checking and unpacking…".to_owned(),
+            _ => format!("Downloading {}%", done * 100 / total),
+        }
+    }
+}
+
+/// The newest release of each Proton project, by its label.
+type ProtonNewest = BTreeMap<&'static str, Result<crate::proton_install::Release, String>>;
 
 /// Result of a background system scan.
 struct ScanDone {
@@ -38,13 +77,61 @@ struct ScanDone {
     save_error: Option<String>,
 }
 
-/// What the window opens on. The default is the library.
+/// What the app knows about a game beyond its install: read from Steam's
+/// files at start, then filled in by the background workers.
+#[derive(Debug, Default)]
+pub(crate) struct GameInfo {
+    minutes: u64,
+    /// Unix seconds; 0 if never played.
+    last_played: u64,
+    achievements: Option<Achievements>,
+    artwork: steam::Artwork,
+    /// ProtonDB tier. `None` until asked; `Some(None)` when unrated.
+    tier: Option<Option<String>>,
+    /// Anti-cheat on Linux, from the community list; `None` if not listed.
+    anticheat: Option<crate::net::AntiCheat>,
+    tint: Option<Tint>,
+    /// Average FPS and 1% low of the newest recorded session.
+    last_session: Option<(f64, f64)>,
+    /// What the AI's newest plan says holds the game back.
+    finding: Option<String>,
+    /// A session was recorded since the app started and is not analyzed.
+    new_session: bool,
+    /// The AI made a proposal and none of it has been applied.
+    proposal_waiting: bool,
+}
+
+/// What the window opens on. The default is Home.
 #[derive(Debug, Default)]
 pub struct Start {
     /// Open this game's page, optionally on a named tab.
     pub game: Option<(u32, Option<String>)>,
+    /// Open "library" or "pc" instead of Home.
+    pub page: Option<String>,
     /// Save a picture of the window to this file, then quit.
     pub screenshot: Option<PathBuf>,
+}
+
+/// The index of the backend the user chose, or the first one.
+fn preferred_backend(backends: &[Arc<dyn Backend>], wanted: Option<&str>) -> usize {
+    wanted
+        .and_then(|wanted| backends.iter().position(|backend| backend.label() == wanted))
+        .unwrap_or(0)
+}
+
+/// How often the recordings folder is checked for a finished session.
+const WATCH_EVERY: Duration = Duration::from_secs(5);
+/// A recording untouched for this long is no longer being written.
+const SETTLE_SECONDS: u64 = 5;
+
+/// The newest recorded session of a game, summarised off the UI thread.
+struct SessionNote {
+    appid: u32,
+    fps: f64,
+    low: f64,
+    seconds: f64,
+    /// It ended while the app was open.
+    fresh: bool,
 }
 
 /// A pending `--screenshot`.
@@ -57,6 +144,25 @@ struct Shot {
 
 pub struct App {
     page: Page,
+    /// Where Escape on a game page returns to.
+    back_to: Page,
+    home: home::State,
+    game_view: game_page::State,
+    /// AI guides and the achievement path.
+    path: path::State,
+    /// Achievement pictures that have been downloaded, by game and file name.
+    icons: HashMap<(u32, String), PathBuf>,
+    info: HashMap<u32, GameInfo>,
+    no_info: GameInfo,
+    fetcher: Fetcher,
+    sessions_rx: Option<Receiver<SessionNote>>,
+    /// Dropped to stop the thread that watches for new sessions.
+    sessions_alive: Arc<()>,
+    /// The game last asked to start, when, and how that went.
+    launch: Option<(u32, Result<Instant, String>)>,
+    focus_top_search: bool,
+    reload_info: bool,
+    running: Option<(u32, Instant, bool)>,
     /// The tab showing on a game page, and the game it belongs to.
     game_tab: (u32, game::GameTab),
     shot: Option<Shot>,
@@ -64,6 +170,7 @@ pub struct App {
     search: String,
     /// Position of the keyboard selection within the filtered game list.
     selected: usize,
+    library_sort: library::Sort,
     /// Scroll the selected card into view on the next frame.
     reveal_selected: bool,
     focus_search: bool,
@@ -76,7 +183,6 @@ pub struct App {
     /// AI backends whose CLI is installed.
     backends: Vec<Arc<dyn Backend>>,
     backend_index: usize,
-    mode: Mode,
     /// Frame rate target and model, remembered between runs.
     settings: Settings,
     /// The model box is open for typing a name that is not in the list.
@@ -106,7 +212,7 @@ pub struct App {
     /// What the Monitor section shows for the game last looked at.
     monitor: Option<monitor::View>,
     /// Steam is running: ask before switching logging on (true) or off.
-    monitor_prompt: Option<(u32, bool)>,
+    monitor_prompt: Option<(u32, monitor::Launch)>,
     monitor_error: Option<String>,
     steam_closed_by_app: bool,
     steam_error: Option<String>,
@@ -115,6 +221,20 @@ pub struct App {
     installing: Option<(Package, Receiver<Result<(), String>>)>,
     /// How the last install ended, shown on the My PC page.
     install_result: Option<(Package, Result<(), String>)>,
+    /// A GE-Proton download in progress.
+    proton_jobs: Vec<ProtonJob>,
+    /// The newest release of each project, once asked for, and the
+    /// question while it is out.
+    proton_newest: Option<ProtonNewest>,
+    proton_check: Option<Receiver<ProtonNewest>>,
+    /// How the last GE-Proton install ended: the build's name, or why not.
+    proton_results: BTreeMap<&'static str, Result<String, String>>,
+    /// A save backup in progress, by appid.
+    save_job: Option<(u32, Receiver<Result<crate::saves::Summary, String>>)>,
+    save_result: Option<(u32, Result<crate::saves::Summary, String>)>,
+    /// The first-run setup screen is up instead of the app.
+    show_setup: bool,
+    setup: setup::State,
 }
 
 impl App {
@@ -131,8 +251,45 @@ impl App {
             .as_ref()
             .and_then(|(_, tab)| game::GameTab::from_name(tab.as_deref()?))
             .unwrap_or(game::GameTab::Optimize);
+        let backends = agent::available_backends();
+        let saved = settings::load();
+        // First run: nothing was ever chosen. People who already picked an
+        // AI before this screen existed are not asked again.
+        let setup_page = start.page.as_deref().and_then(|page| page.strip_prefix("setup"));
+        let show_setup = setup_page.is_some() || (!saved.setup_done && saved.backend.is_none());
         let mut app = Self {
-            page: start.game.as_ref().map_or(Page::Library, |(appid, _)| Page::Game(*appid)),
+            page: match (&start.game, start.page.as_deref()) {
+                (Some((appid, Some(tab))), _) if tab == "path" || tab == "guide" => Page::Game(*appid),
+                (Some((appid, Some(_))), _) => Page::Tools(*appid),
+                (Some((appid, None)), _) => Page::Game(*appid),
+                (None, Some("library")) => Page::Library,
+                (None, Some("pc")) => Page::MyPc,
+                (None, Some("settings")) => Page::Settings,
+                (None, Some(page)) if page.starts_with("setup") => Page::Home,
+                _ => Page::Home,
+            },
+            back_to: Page::Home,
+            home: home::State::default(),
+            game_view: game_page::State::default(),
+            path: match &start.game {
+                Some((appid, Some(tab))) if tab == "path" || tab == "guide" => {
+                    path::State::opened(*appid, tab == "path")
+                }
+                _ => path::State::default(),
+            },
+            icons: HashMap::new(),
+            info: HashMap::new(),
+            no_info: GameInfo::default(),
+            fetcher: {
+                let ctx = cc.egui_ctx.clone();
+                Fetcher::new(move || ctx.request_repaint())
+            },
+            sessions_rx: None,
+            sessions_alive: Arc::new(()),
+            launch: None,
+            focus_top_search: false,
+            reload_info: false,
+            running: None,
             game_tab: (start.game.as_ref().map_or(0, |(appid, _)| *appid), tab),
             shot: start.screenshot.map(|path| Shot {
                 path,
@@ -143,16 +300,16 @@ impl App {
             library: steam::scan(),
             search: String::new(),
             selected: 0,
+            library_sort: library::Sort::default(),
             reveal_selected: false,
             focus_search: false,
             gl: read_gl_info(cc),
             scan,
             scan_rx: None,
             scan_error,
-            backends: agent::available_backends(),
-            backend_index: 0,
-            mode: Mode::Fidelity,
-            settings: settings::load(),
+            backend_index: preferred_backend(&backends, saved.backend.as_deref()),
+            backends,
+            settings: saved,
             custom_model: false,
             session: None,
             saved_checked: None,
@@ -173,12 +330,207 @@ impl App {
             steam_error: None,
             installing: None,
             install_result: None,
+            proton_jobs: Vec::new(),
+            proton_newest: None,
+            proton_check: None,
+            proton_results: BTreeMap::new(),
+            save_job: None,
+            save_result: None,
+            show_setup,
+            // "setup2" and "setup3" open on the later steps, for pictures.
+            setup: setup::State::at(setup_page.and_then(|step| step.parse::<usize>().ok()).map_or(0, |n| n.saturating_sub(1))),
         };
         app.reload_changes();
+        app.load_info(&cc.egui_ctx);
         if app.scan.is_none() {
             app.start_scan(&cc.egui_ctx);
         }
         app
+    }
+
+    fn info(&self, appid: u32) -> &GameInfo {
+        self.info.get(&appid).unwrap_or(&self.no_info)
+    }
+
+    /// The game's own dark colour, for backgrounds.
+    fn tint(&self, appid: u32) -> egui::Color32 {
+        self.info(appid)
+            .tint
+            .map_or(egui::Color32::from_rgb(0x1B, 0x16, 0x40), |t| theme::rgb(t.dark))
+    }
+
+    /// Read play time, achievements and artwork for every game from
+    /// Steam's files, and start the background work for the rest.
+    fn load_info(&mut self, ctx: &egui::Context) {
+        self.info.clear();
+        // Each Steam install's config is parsed once, not once per game.
+        let mut roots: HashMap<PathBuf, (Option<String>, Option<steam::vdf::Document>)> =
+            HashMap::new();
+        for game in &self.library.games {
+            let (account, local) = roots.entry(game.steam_root.clone()).or_insert_with(|| {
+                let account = steam::config::accounts(&game.steam_root).into_iter().next();
+                let local = account.as_ref().and_then(|a| steam::config::read(&a.localconfig).ok());
+                (account.map(|a| a.id), local)
+            });
+            let (minutes, played) = local
+                .as_ref()
+                .map_or((0, 0), |doc| steam::config::play_stats(doc, game.appid));
+            let artwork = steam::find_artwork(&game.steam_root, game.appid);
+            let picture = artwork
+                .header
+                .clone()
+                .or_else(|| game.cover.as_ref().map(|c| c.path.clone()));
+            if let Some(image) = picture {
+                self.fetcher.request(Job::Tint { appid: game.appid, image });
+            }
+            let finding = optimize::saved_finding(game.appid);
+            let waiting = finding.is_some() && !self.changes.iter().any(|c| c.appid == game.appid);
+            self.info.insert(
+                game.appid,
+                GameInfo {
+                    minutes,
+                    last_played: played.max(game.last_played),
+                    achievements: achievements::load(&game.steam_root, account.as_deref(), game.appid),
+                    artwork,
+                    proposal_waiting: waiting,
+                    finding: finding.filter(|finding| !finding.is_empty()),
+                    ..GameInfo::default()
+                },
+            );
+        }
+
+        // Recorded sessions can be large files: summarise them off the UI thread.
+        let appids: Vec<u32> = self.library.games.iter().map(|g| g.appid).collect();
+        let (tx, rx) = mpsc::channel();
+        let ctx = ctx.clone();
+        // A new watcher replaces the old one, which sees this and stops.
+        self.sessions_alive = Arc::new(());
+        let alive = Arc::downgrade(&self.sessions_alive);
+        std::thread::spawn(move || {
+            // The newest recording seen per game, by its modification time.
+            let mut seen: HashMap<u32, u64> = HashMap::new();
+            let mut first = true;
+            while alive.upgrade().is_some() {
+                for &appid in &appids {
+                    let Ok(dir) = crate::monitor::log_dir(appid) else { continue };
+                    let Some(newest) = crate::monitor::logs(&dir).into_iter().next() else { continue };
+                    if seen.get(&appid) == Some(&newest.modified) {
+                        continue;
+                    }
+                    // A recording is finished once the game has quit; until
+                    // then the file is still being written.
+                    let settled = paths::now().saturating_sub(newest.modified) >= SETTLE_SECONDS;
+                    if !first && (!settled || steam::config::is_game_running(appid)) {
+                        continue;
+                    }
+                    seen.insert(appid, newest.modified);
+                    if let Ok(stats) = crate::monitor::read_stats(&newest) {
+                        let note = SessionNote {
+                            appid,
+                            fps: stats.fps_avg,
+                            low: stats.fps_low_1,
+                            seconds: stats.duration_s,
+                            fresh: !first,
+                        };
+                        if tx.send(note).is_err() {
+                            return;
+                        }
+                        ctx.request_repaint();
+                    }
+                }
+                first = false;
+                std::thread::sleep(WATCH_EVERY);
+            }
+        });
+        self.sessions_rx = Some(rx);
+    }
+
+    /// Take in what the background workers have finished.
+    fn poll_background(&mut self, ctx: &egui::Context) {
+        path::poll(self);
+        for done in self.fetcher.poll() {
+            match done {
+                Done::Percentages(appid, percentages) => {
+                    if let Some(list) = self.info.get_mut(&appid).and_then(|i| i.achievements.as_mut()) {
+                        achievements::apply_percentages(list, &percentages);
+                    }
+                }
+                Done::ProtonDb(appid, tier) => {
+                    if let Some(info) = self.info.get_mut(&appid) {
+                        info.tier = Some(tier);
+                    }
+                }
+                Done::AntiCheat(appid, found) => {
+                    if let Some(info) = self.info.get_mut(&appid) {
+                        info.anticheat = found;
+                    }
+                }
+                Done::Tint { appid, tint } => {
+                    if let Some(info) = self.info.get_mut(&appid) {
+                        info.tint = Some(tint);
+                    }
+                }
+                Done::Icon { appid, name, path } => {
+                    self.icons.insert((appid, name), path);
+                }
+            }
+        }
+        let notes: Vec<SessionNote> =
+            self.sessions_rx.as_ref().map(|rx| rx.try_iter().collect()).unwrap_or_default();
+        for note in notes {
+            if let Some(info) = self.info.get_mut(&note.appid) {
+                info.last_session = Some((note.fps, note.low));
+            }
+            if note.fresh {
+                self.session_ended(note.appid, note.seconds, ctx);
+            }
+        }
+    }
+
+    /// Whether the game is running, checked at most every two seconds:
+    /// the answer comes from reading every process's environment.
+    fn is_running(&mut self, appid: u32) -> bool {
+        match self.running {
+            Some((id, at, running)) if id == appid && at.elapsed() < Duration::from_secs(2) => running,
+            _ => {
+                let running = steam::config::is_game_running(appid);
+                self.running = Some((appid, Instant::now(), running));
+                running
+            }
+        }
+    }
+
+    /// Ask Steam to start a game.
+    fn play(&mut self, appid: u32) {
+        let root = self
+            .library
+            .games
+            .iter()
+            .find(|g| g.appid == appid)
+            .and_then(|g| self.library.roots.iter().find(|r| r.path == g.steam_root));
+        let Some(root) = root else { return };
+        let result = steam::config::launch_game(root, appid)
+            .map(|()| Instant::now())
+            .map_err(|e| e.to_string());
+        self.launch = Some((appid, result));
+    }
+
+    fn open_game(&mut self, appid: u32) {
+        if matches!(self.page, Page::Home | Page::Library) {
+            self.back_to = self.page;
+        }
+        self.page = Page::Game(appid);
+        self.home.focus = Some(appid);
+    }
+
+    /// Open a game's Optimize, Monitor, Changes or Details tab.
+    fn open_tools(&mut self, appid: u32, tab: game::GameTab) {
+        if matches!(self.page, Page::Home | Page::Library) {
+            self.back_to = self.page;
+        }
+        self.page = Page::Tools(appid);
+        self.home.focus = Some(appid);
+        self.game_tab = (appid, tab);
     }
 
     fn scanning(&self) -> bool {
@@ -242,6 +594,129 @@ impl App {
         self.installing = Some((package, rx));
     }
 
+    /// Download and unpack the newest GE-Proton on a worker thread.
+    /// The download of one project's build that is running, if any.
+    fn proton_job(&self, label: &str) -> Option<&ProtonJob> {
+        self.proton_jobs.iter().find(|job| job.label == label)
+    }
+
+    /// Ask GitHub, once per run or when `again`, for every project's
+    /// newest release.
+    fn check_proton(&mut self, again: bool, ctx: &egui::Context) {
+        if self.proton_check.is_some() || (self.proton_newest.is_some() && !again) {
+            return;
+        }
+        let (tx, rx) = mpsc::channel();
+        let ctx = ctx.clone();
+        std::thread::spawn(move || {
+            let newest: ProtonNewest = std::thread::scope(|scope| {
+                let asked: Vec<_> = crate::proton_install::SOURCES
+                    .iter()
+                    .map(|source| (source.label, scope.spawn(|| crate::proton_install::latest(source))))
+                    .collect();
+                asked
+                    .into_iter()
+                    .map(|(label, handle)| {
+                        (label, handle.join().unwrap_or_else(|_| Err("the check stopped unexpectedly".to_owned())))
+                    })
+                    .collect()
+            });
+            let _ = tx.send(newest);
+            ctx.request_repaint();
+        });
+        self.proton_check = Some(rx);
+    }
+
+    /// Download one project's newest build. Several can run at once.
+    fn start_proton_install(&mut self, source: &'static crate::proton_install::Source, ctx: &egui::Context) {
+        if self.proton_job(source.label).is_some() {
+            return;
+        }
+        self.proton_results.remove(source.label);
+        let (Some(root), Some(data)) = (self.library.roots.first(), paths::data_dir()) else {
+            self.proton_results.insert(source.label, Err("No Steam install was found.".to_owned()));
+            return;
+        };
+        let tools_dir = root.path.join("compatibilitytools.d");
+        let work_dir = data.join("cache").join("proton");
+        // The release that was shown is the one to install.
+        let known = self.proton_newest.as_ref().and_then(|newest| newest.get(source.label)?.clone().ok());
+        let done = Arc::new(AtomicU64::new(0));
+        let total = Arc::new(AtomicU64::new(0));
+        let (tx, rx) = mpsc::channel();
+        let (ctx, done_bytes, total_bytes) = (ctx.clone(), Arc::clone(&done), Arc::clone(&total));
+        std::thread::spawn(move || {
+            let release = known.map_or_else(|| crate::proton_install::latest(source), Ok);
+            let result = release.and_then(|release| {
+                total_bytes.store(release.bytes, Ordering::Relaxed);
+                crate::proton_install::install(&release, &tools_dir, &work_dir, &done_bytes)
+            });
+            let _ = tx.send(result);
+            ctx.request_repaint();
+        });
+        self.proton_jobs.push(ProtonJob { label: source.label, done, total, rx });
+    }
+
+    /// Back up one game's saves with Ludusavi on a worker thread.
+    fn start_save_backup(&mut self, appid: u32, ctx: &egui::Context) {
+        if self.save_job.is_some() {
+            return;
+        }
+        self.save_result = None;
+        let prefix = self.find_game(appid).and_then(|game| game.compatdata.map(|dir| dir.join("pfx")));
+        let (tx, rx) = mpsc::channel();
+        let ctx = ctx.clone();
+        std::thread::spawn(move || {
+            let _ = tx.send(crate::saves::backup(appid, prefix.as_deref()));
+            ctx.request_repaint();
+        });
+        self.save_job = Some((appid, rx));
+    }
+
+    fn poll_tools(&mut self, ctx: &egui::Context) {
+        if let Some(rx) = &self.proton_check {
+            match rx.try_recv() {
+                Ok(newest) => {
+                    self.proton_newest = Some(newest);
+                    self.proton_check = None;
+                }
+                Err(TryRecvError::Empty) => {}
+                Err(TryRecvError::Disconnected) => self.proton_check = None,
+            }
+        }
+        let mut installed = false;
+        let mut running = Vec::new();
+        for job in std::mem::take(&mut self.proton_jobs) {
+            match job.rx.try_recv() {
+                Ok(result) => {
+                    installed |= result.is_ok();
+                    self.proton_results.insert(job.label, result);
+                }
+                Err(TryRecvError::Empty) => running.push(job),
+                Err(TryRecvError::Disconnected) => {
+                    self.proton_results.insert(job.label, Err("The download stopped unexpectedly.".to_owned()));
+                }
+            }
+        }
+        self.proton_jobs = running;
+        if !self.proton_jobs.is_empty() {
+            ctx.request_repaint_after(std::time::Duration::from_millis(300));
+        }
+        if installed {
+            // Or the new build would not be listed until the next rescan.
+            self.start_scan(ctx);
+        }
+        if let Some((appid, rx)) = &self.save_job {
+            let result = match rx.try_recv() {
+                Ok(result) => result,
+                Err(TryRecvError::Empty) => return,
+                Err(TryRecvError::Disconnected) => Err("The backup stopped unexpectedly.".to_owned()),
+            };
+            self.save_result = Some((*appid, result));
+            self.save_job = None;
+        }
+    }
+
     fn poll_install(&mut self, ctx: &egui::Context) {
         let Some((package, rx)) = &self.installing else { return };
         let result = match rx.try_recv() {
@@ -265,7 +740,7 @@ impl App {
         ctx.request_repaint();
         if shot.saved.load(Ordering::Relaxed) {
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
-        } else if !shot.requested && shot.opened.elapsed() > Duration::from_millis(1500) {
+        } else if !shot.requested && shot.opened.elapsed() > Duration::from_millis(4000) {
             shot.requested = true;
             let (path, saved) = (shot.path.clone(), Arc::clone(&shot.saved));
             ctx.request_screenshot(move |image| {
@@ -287,32 +762,45 @@ impl App {
 
     fn reload_library(&mut self) {
         self.library = steam::scan();
+        self.reload_info = true;
         self.selected = 0;
         self.game_paths = None;
         self.anti_cheat = None;
     }
 
     fn go_back(&mut self) {
-        if matches!(self.page, Page::Game(_)) {
-            self.page = Page::Library;
-            self.reveal_selected = true;
+        match self.page {
+            Page::Tools(appid) => self.page = Page::Game(appid),
+            Page::Game(_) => {
+                self.page = self.back_to;
+                self.reveal_selected = true;
+            }
+            _ => {}
         }
     }
 
     fn global_shortcuts(&mut self, ctx: &egui::Context) {
-        let (library, my_pc, rescan, back) = ctx.input_mut(|i| {
+        let (home, library, my_pc, settings, rescan, back) = ctx.input_mut(|i| {
             (
                 i.consume_key(Modifiers::CTRL, Key::Num1),
                 i.consume_key(Modifiers::CTRL, Key::Num2),
+                i.consume_key(Modifiers::CTRL, Key::Num3),
+                i.consume_key(Modifiers::CTRL, Key::Num4),
                 i.consume_key(Modifiers::NONE, Key::F5),
                 i.pointer.button_pressed(egui::PointerButton::Extra1),
             )
         });
+        if home {
+            self.page = Page::Home;
+        }
         if library {
             self.page = Page::Library;
         }
         if my_pc {
             self.page = Page::MyPc;
+        }
+        if settings {
+            self.page = Page::Settings;
         }
         if back {
             self.go_back();
@@ -320,11 +808,225 @@ impl App {
         if rescan {
             match self.page {
                 Page::MyPc => self.start_scan(ctx),
-                Page::Library => self.reload_library(),
-                Page::Game(_) => {}
+                Page::Home | Page::Library => self.reload_library(),
+                Page::Settings => self.detect_backends(),
+                Page::Game(_) | Page::Tools(_) => {}
             }
         }
     }
+
+    /// Use the backend at `index` from now on, and remember it.
+    fn choose_backend(&mut self, index: usize) {
+        if let Some(backend) = self.backends.get(index) {
+            self.backend_index = index;
+            self.settings.backend = Some(backend.label().to_owned());
+            settings::save(&self.settings);
+        }
+    }
+
+    /// Look for the AI tools again, keeping the chosen one if it is still there.
+    fn detect_backends(&mut self) {
+        if self.ai_busy() {
+            return;
+        }
+        self.backends = agent::available_backends();
+        self.backend_index = preferred_backend(&self.backends, self.settings.backend.as_deref());
+    }
+
+    /// An AI run of any kind is in progress.
+    fn ai_busy(&self) -> bool {
+        self.session.as_ref().is_some_and(|s| s.is_running()) || self.path.busy()
+    }
+}
+
+impl App {
+    fn top_bar(&mut self, ui: &mut egui::Ui, fill: egui::Color32) {
+        let focused = home::focused(self).map(|g| g.appid);
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 4.0;
+            ui.label(
+                egui::RichText::new("Steam Optimizer")
+                    .font(theme::title_font(18.0))
+                    .color(theme::TEXT),
+            );
+            ui.add_space(16.0);
+            let on_tools = matches!(self.page, Page::Tools(_));
+            if pill(ui, "Home", self.page == Page::Home).on_hover_text("Ctrl+1").clicked() {
+                self.page = Page::Home;
+            }
+            if pill(ui, "Library", self.page == Page::Library).on_hover_text("Ctrl+2").clicked() {
+                self.page = Page::Library;
+            }
+            // Achievements and Monitor belong to a game: they open the
+            // focused one.
+            let tab = self.game_tab.1;
+            let on_monitor = on_tools && tab == game::GameTab::Monitor;
+            if pill(ui, "Achievements", matches!(self.page, Page::Game(_))).clicked() {
+                if let Some(appid) = focused {
+                    self.open_game(appid);
+                }
+            }
+            if pill(ui, "Monitor", on_monitor).clicked() {
+                if let Some(appid) = focused {
+                    self.open_tools(appid, game::GameTab::Monitor);
+                }
+            }
+            if pill(ui, "My PC", self.page == Page::MyPc).on_hover_text("Ctrl+3").clicked() {
+                self.page = Page::MyPc;
+            }
+            if pill(ui, "Settings", self.page == Page::Settings).on_hover_text("Ctrl+4").clicked() {
+                self.page = Page::Settings;
+            }
+
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                ui.spacing_mut().item_spacing.x = 8.0;
+                let running = self.ai_busy();
+                let (text, color) = if running {
+                    ("AI WORKING", theme::ACCENT_LIGHT)
+                } else if self.backends.is_empty() {
+                    ("AI OFF", theme::MUTED)
+                } else {
+                    ("AI READY", theme::GREEN)
+                };
+                let soft = theme::mix(fill, egui::Color32::WHITE, 0.78);
+                let status = ui
+                    .label(egui::RichText::new(text).font(theme::mono(12.0)).color(soft))
+                    .on_hover_text(match self.backends.get(self.backend_index) {
+                        Some(backend) => format!("Using {}. Change it in Settings.", backend.label()),
+                        None => "No AI tool was found. See Settings.".to_owned(),
+                    });
+                let dot = egui::pos2(status.rect.left() - 10.0, status.rect.center().y);
+                ui.painter().circle_filled(dot, 4.0, color);
+                ui.add_space(20.0);
+                if self.scanning() {
+                    ui.spinner();
+                }
+
+                // On the library page the grid has its own search box.
+                if !matches!(self.page, Page::Library | Page::Game(_)) {
+                    let id = ui.make_persistent_id("top_search");
+                    let slash = ui.memory(|m| m.focused().is_none())
+                        && ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Slash));
+                    ui.scope(|ui| {
+                        let visuals = ui.visuals_mut();
+                        for state in [
+                            &mut visuals.widgets.inactive,
+                            &mut visuals.widgets.hovered,
+                            &mut visuals.widgets.active,
+                        ] {
+                            state.corner_radius = egui::CornerRadius::same(22);
+                            state.bg_stroke = egui::Stroke::NONE;
+                        }
+                        visuals.selection.stroke = egui::Stroke::new(1.0, theme::ACCENT);
+                        let response = ui.add(
+                            egui::TextEdit::singleline(&mut self.search)
+                                .id(id)
+                                .hint_text("Search")
+                                .desired_width(190.0)
+                                .margin(egui::Margin::symmetric(16, 12))
+                                .background_color(theme::mix(fill, egui::Color32::WHITE, 0.10)),
+                        );
+                        if slash || std::mem::take(&mut self.focus_top_search) {
+                            response.request_focus();
+                        }
+                        // Typing a name carries on in the library grid.
+                        if response.changed() && !self.search.trim().is_empty() {
+                            self.page = Page::Library;
+                            self.selected = 0;
+                            self.focus_search = true;
+                        }
+                    });
+                }
+            });
+        });
+    }
+
+    fn bottom_bar(&mut self, ui: &mut egui::Ui) {
+        let hints: &[(&str, &str)] = match self.page {
+            Page::Home => &[("Enter", "Play"), ("O", "Optimize"), ("A", "Achievements"), ("/", "Search")],
+            Page::Library => &[("Enter", "Open"), ("/", "Search"), ("F5", "Rescan")],
+            Page::Game(_) => &[
+                ("Enter", "Play"),
+                ("O", "Optimize"),
+                ("P", "Path"),
+                ("↑↓", "Games"),
+                ("/", "Search"),
+                ("Esc", "Back"),
+            ],
+            Page::Tools(_) => &[("←→", "Level"), ("Esc", "Back")],
+            Page::MyPc => &[("F5", "Rescan")],
+            Page::Settings => &[("F5", "Look for AI tools again")],
+        };
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 8.0;
+            for (key, action) in hints {
+                egui::Frame::new()
+                    .fill(theme::RAISED)
+                    .corner_radius(egui::CornerRadius::same(6))
+                    .inner_margin(egui::Margin::symmetric(8, 3))
+                    .show(ui, |ui| {
+                        ui.label(egui::RichText::new(*key).font(theme::mono(12.0)).color(theme::TEXT));
+                    });
+                ui.label(egui::RichText::new(*action).color(theme::MUTED));
+                ui.add_space(16.0);
+            }
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                let summary = self.hardware_summary();
+                let label = egui::Label::new(
+                    egui::RichText::new(summary).font(theme::mono(12.0)).color(theme::MUTED),
+                )
+                .sense(egui::Sense::click());
+                if ui.add(label).on_hover_text("Open My PC").clicked() {
+                    self.page = Page::MyPc;
+                }
+            });
+        });
+    }
+
+    /// "RX 9070 XT · 32 GB".
+    fn hardware_summary(&self) -> String {
+        let Some(scan) = &self.scan else {
+            return "SCANNING THIS PC".to_owned();
+        };
+        let mut parts = Vec::new();
+        let renderer = scan.graphics.gl_renderer.as_deref().or_else(|| {
+            scan.gpus.iter().find(|g| !g.boot_gpu || scan.gpus.len() == 1)?.name.as_deref()
+        });
+        if let Some(name) = renderer {
+            parts.push(short_gpu(name));
+        }
+        if scan.ram_mb > 0 {
+            // Reported memory is a little under the installed amount.
+            parts.push(format!("{} GB", (scan.ram_mb as f64 / 1024.0 / 4.0).ceil() as u64 * 4));
+        }
+        parts.join(" · ").to_uppercase()
+    }
+}
+
+/// "AMD Radeon RX 9070 XT (radeonsi, ...)" -> "RX 9070 XT".
+pub(super) fn short_gpu(name: &str) -> String {
+    let name = name.split(" (").next().unwrap_or(name);
+    let mut words: Vec<&str> = name.split_whitespace().collect();
+    words.retain(|w| !matches!(*w, "AMD" | "Radeon" | "NVIDIA" | "GeForce" | "Intel(R)" | "Graphics"));
+    if words.is_empty() { name.to_owned() } else { words.join(" ") }
+}
+
+/// A rounded tab in the top bar.
+fn pill(ui: &mut egui::Ui, text: &str, selected: bool) -> egui::Response {
+    let color = if selected { theme::ON_LIGHT } else { egui::Color32::from_rgb(0xD9, 0xD6, 0xF0) };
+    let font = if selected { theme::semibold(14.5) } else { theme::body(14.5) };
+    let galley = ui.painter().layout_no_wrap(text.to_owned(), font, color);
+    let size = egui::vec2(galley.size().x + 36.0, 40.0);
+    let (rect, response) = ui.allocate_exact_size(size, egui::Sense::click());
+    let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
+    let radius = egui::CornerRadius::same(20);
+    if selected {
+        ui.painter().rect_filled(rect, radius, theme::TEXT);
+    } else if response.hovered() || response.has_focus() {
+        ui.painter().rect_filled(rect, radius, egui::Color32::from_white_alpha(22));
+    }
+    ui.painter().galley(rect.center() - galley.size() / 2.0, galley, color);
+    response
 }
 
 impl eframe::App for App {
@@ -332,43 +1034,50 @@ impl eframe::App for App {
         self.poll_scan();
         self.poll_optimize();
         self.poll_install(ui.ctx());
+        self.poll_tools(ui.ctx());
+        if self.show_setup {
+            egui::CentralPanel::default()
+                .frame(egui::Frame::new().fill(theme::BACKGROUND))
+                .show(ui, |ui| setup::show(self, ui));
+            self.poll_screenshot(ui.ctx());
+            return;
+        }
         self.poll_screenshot(ui.ctx());
         self.global_shortcuts(ui.ctx());
 
-        egui::Panel::top("nav").show(ui, |ui| {
-            ui.add_space(6.0);
-            ui.horizontal(|ui| {
-                ui.spacing_mut().button_padding = egui::vec2(14.0, 7.0);
-                ui.label(egui::RichText::new("Steam Optimizer").strong().color(theme::ACCENT));
-                ui.add_space(10.0);
-                let on_library = matches!(self.page, Page::Library | Page::Game(_));
-                if ui
-                    .selectable_label(on_library, "Library")
-                    .on_hover_text("Ctrl+1")
-                    .clicked()
-                {
-                    self.page = Page::Library;
-                }
-                if ui
-                    .selectable_label(self.page == Page::MyPc, "My PC")
-                    .on_hover_text("Ctrl+2")
-                    .clicked()
-                {
-                    self.page = Page::MyPc;
-                }
-                if self.scanning() {
-                    ui.add_space(8.0);
-                    ui.spinner();
-                    ui.weak("Scanning this PC…");
-                }
-            });
-            ui.add_space(6.0);
-        });
+        self.poll_background(ui.ctx());
+        if std::mem::take(&mut self.reload_info) {
+            self.load_info(ui.ctx());
+        }
 
-        egui::CentralPanel::default().show(ui, |ui| match self.page {
+        // The top of Home takes the focused game's colour.
+        let bar_fill = match self.page {
+            Page::Home => home::focused(self).map_or(theme::BACKGROUND, |g| self.tint(g.appid)),
+            _ => theme::BACKGROUND,
+        };
+        egui::Panel::top("nav")
+            .frame(egui::Frame::new().fill(bar_fill).inner_margin(egui::Margin::symmetric(48, 14)))
+            .show_separator_line(false)
+            .show(ui, |ui| self.top_bar(ui, bar_fill));
+        egui::Panel::bottom("hints")
+            .frame(egui::Frame::new().fill(theme::PANEL).inner_margin(egui::Margin::symmetric(48, 12)))
+            .show_separator_line(false)
+            .show(ui, |ui| self.bottom_bar(ui));
+
+        let frame = match self.page {
+            Page::Home | Page::Game(_) => egui::Frame::new().fill(theme::BACKGROUND),
+            Page::Library => egui::Frame::new()
+                .fill(theme::BACKGROUND)
+                .inner_margin(egui::Margin { left: 48, right: 24, top: 8, bottom: 0 }),
+            _ => egui::Frame::new().fill(theme::BACKGROUND).inner_margin(egui::Margin::symmetric(24, 8)),
+        };
+        egui::CentralPanel::default().frame(frame).show(ui, |ui| match self.page {
+            Page::Home => home::show(self, ui),
             Page::Library => library::show(self, ui),
-            Page::Game(appid) => game::show(self, ui, appid),
+            Page::Game(appid) => game_page::show(self, ui, appid),
+            Page::Tools(appid) => game::show(self, ui, appid),
             Page::MyPc => my_pc::show(self, ui),
+            Page::Settings => settings_page::show(self, ui),
         });
     }
 

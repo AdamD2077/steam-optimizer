@@ -2,18 +2,45 @@
 
 use eframe::egui::{
     self, text::LayoutJob, Align, CornerRadius, CursorIcon, Event, Key, Modifiers, Rect,
-    Sense, Stroke, StrokeKind, TextStyle, Ui,
+    Sense, Stroke, StrokeKind, Ui,
 };
 
-use super::{App, Page};
+use super::{theme, App};
 use crate::fmt;
 use crate::steam::Game;
 
-const CARD_WIDTH: f32 = 160.0;
-/// Steam's library capsules are 600x900.
-const COVER_HEIGHT: f32 = CARD_WIDTH * 1.5;
-const LABEL_HEIGHT: f32 = 44.0;
-const GAP: f32 = 14.0;
+/// Order of the grid.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(super) enum Sort {
+    #[default]
+    Name,
+    /// Most recently played first.
+    Recent,
+    /// Most hours first.
+    PlayTime,
+    /// Highest achievement completion first.
+    Completion,
+    /// Largest on disk first.
+    Size,
+}
+
+impl Sort {
+    const ALL: [Sort; 5] = [Sort::Name, Sort::Recent, Sort::PlayTime, Sort::Completion, Sort::Size];
+
+    fn label(self) -> &'static str {
+        match self {
+            Sort::Name => "A to Z",
+            Sort::Recent => "Recent",
+            Sort::PlayTime => "Most played",
+            Sort::Completion => "Completion",
+            Sort::Size => "Size",
+        }
+    }
+}
+
+const CARD_WIDTH: f32 = 172.0;
+const LABEL_HEIGHT: f32 = 62.0;
+const GAP: f32 = 20.0;
 
 /// Indices of the games matching the search box, in display order.
 pub fn filter(games: &[Game], query: &str) -> Vec<usize> {
@@ -104,47 +131,82 @@ pub fn show(app: &mut App, ui: &mut Ui) {
     }
 
     let mut reload = false;
+    ui.add_space(20.0);
     ui.horizontal(|ui| {
-        let response = ui.add(
-            egui::TextEdit::singleline(&mut app.search)
-                .id(search_id)
-                .hint_text("Search games   ( / )")
-                .desired_width(320.0),
-        );
-        if response.changed() {
-            app.selected = 0;
-        }
-        if app.focus_search {
-            response.request_focus();
-            app.focus_search = false;
-        }
-        if !app.search.is_empty() && ui.button("Clear").clicked() {
-            app.search.clear();
-            app.selected = 0;
-        }
-        ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
-            reload = ui
-                .button("Reload")
-                .on_hover_text("Re-read the Steam libraries (F5)")
-                .clicked();
+        ui.vertical(|ui| {
+            ui.spacing_mut().item_spacing.y = 8.0;
             let total: u64 = app.library.games.iter().map(|g| g.size_bytes).sum();
-            ui.weak(format!(
-                "{} games · {}",
-                app.library.games.len(),
-                fmt::size(total)
-            ));
+            let count = format!("{} GAMES · {}", app.library.games.len(), fmt::size(total).to_uppercase());
+            ui.label(egui::RichText::new(count).font(theme::mono(12.0)).color(theme::MUTED));
+            ui.label(egui::RichText::new("Library").font(theme::title_font(48.0)).color(theme::TEXT));
+        });
+        ui.with_layout(egui::Layout::right_to_left(Align::Max), |ui| {
+            ui.spacing_mut().item_spacing.x = 12.0;
+            reload = super::home::big_button(ui, "Reload", theme::RAISED, theme::TEXT, 44.0, 20.0, 14.0)
+                .on_hover_text("Read the Steam libraries again (F5)")
+                .clicked();
+            ui.scope(|ui| {
+                let visuals = ui.visuals_mut();
+                for state in
+                    [&mut visuals.widgets.inactive, &mut visuals.widgets.hovered, &mut visuals.widgets.active]
+                {
+                    state.corner_radius = CornerRadius::same(22);
+                    state.bg_stroke = Stroke::NONE;
+                }
+                visuals.selection.stroke = Stroke::new(1.0, theme::ACCENT);
+                let response = ui.add(
+                    egui::TextEdit::singleline(&mut app.search)
+                        .id(search_id)
+                        .hint_text("Search games   /")
+                        .desired_width(280.0)
+                        .margin(egui::Margin::symmetric(16, 12))
+                        .background_color(theme::PANEL),
+                );
+                if response.changed() {
+                    app.selected = 0;
+                }
+                if app.focus_search {
+                    response.request_focus();
+                    app.focus_search = false;
+                }
+            });
         });
     });
     if reload {
         app.reload_library();
     }
+    ui.add_space(16.0);
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 8.0;
+        for sort in Sort::ALL {
+            if theme::chip(ui, sort.label(), app.library_sort == sort).clicked() && app.library_sort != sort {
+                app.library_sort = sort;
+                app.selected = 0;
+                app.reveal_selected = true;
+            }
+        }
+    });
 
     for warning in &app.library.warnings {
-        ui.colored_label(ui.visuals().warn_fg_color, format!("Warning: {warning}"));
+        ui.colored_label(theme::AMBER, format!("Warning: {warning}"));
     }
-    ui.add_space(4.0);
+    ui.add_space(12.0);
 
-    let shown = filter(&app.library.games, &app.search);
+    let mut shown = filter(&app.library.games, &app.search);
+    {
+        let games = &app.library.games;
+        let info = |i: &usize| app.info(games[*i].appid);
+        match app.library_sort {
+            Sort::Name => {}
+            Sort::Recent => shown.sort_by_key(|i| std::cmp::Reverse(info(i).last_played)),
+            Sort::PlayTime => shown.sort_by_key(|i| std::cmp::Reverse(info(i).minutes)),
+            Sort::Size => shown.sort_by_key(|i| std::cmp::Reverse(games[*i].size_bytes)),
+            Sort::Completion => shown.sort_by(|a, b| {
+                let done = |i: &usize| info(i).achievements.as_ref().map_or(-1.0, |x| x.fraction());
+                done(b).total_cmp(&done(a))
+            }),
+        }
+    }
     if shown.is_empty() {
         if app.library.games.is_empty() {
             empty_state(ui, "No installed games", "Steam was found, but no games are installed.");
@@ -159,7 +221,10 @@ pub fn show(app: &mut App, ui: &mut Ui) {
     egui::ScrollArea::vertical()
         .auto_shrink(false)
         .show(ui, |ui| {
-            let columns = (((ui.available_width() + GAP) / (CARD_WIDTH + GAP)).floor() as usize).max(1);
+            // Cards stretch a little so each row fills the width.
+            let room = ui.available_width() - 24.0;
+            let columns = (((room + GAP) / (CARD_WIDTH + GAP)).floor() as usize).max(1);
+            let width = ((room - GAP * (columns - 1) as f32) / columns as f32).clamp(CARD_WIDTH, CARD_WIDTH * 1.35).floor();
 
             let before = app.selected;
             app.selected = move_selection(app.selected, shown.len(), columns, &keys);
@@ -170,13 +235,28 @@ pub fn show(app: &mut App, ui: &mut Ui) {
                 open = Some(app.library.games[shown[app.selected]].appid);
             }
 
+            let now = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_secs());
             ui.spacing_mut().item_spacing = egui::vec2(GAP, GAP);
             for (row_index, row) in shown.chunks(columns).enumerate() {
                 ui.horizontal(|ui| {
                     for (col, &game_index) in row.iter().enumerate() {
                         let position = row_index * columns + col;
                         let game = &app.library.games[game_index];
-                        let response = card(ui, game, position == app.selected);
+                        let info = app.info(game.appid);
+                        let done = info.achievements.as_ref().filter(|a| a.total() > 0);
+                        let mut meta = match app.library_sort {
+                            Sort::Size => fmt::size(game.size_bytes),
+                            Sort::Recent if info.last_played > 0 => fmt::ago(info.last_played, now),
+                            _ if info.minutes > 0 => fmt::play_time(info.minutes),
+                            _ => "Not played".to_owned(),
+                        };
+                        if let Some(done) = done {
+                            meta.push_str(&format!(" · {:.0}%", done.fraction() * 100.0));
+                        }
+                        let fraction = done.map(|a| a.fraction());
+                        let response = card(ui, game, position == app.selected, width, &meta, fraction);
                         if response.gained_focus() {
                             // Tab navigation moves the selection with it.
                             app.selected = position;
@@ -197,7 +277,7 @@ pub fn show(app: &mut App, ui: &mut Ui) {
     if let Some(appid) = open {
         // Leave the search box so Escape on the game page goes straight back.
         ui.memory_mut(|m| m.surrender_focus(search_id));
-        app.page = Page::Game(appid);
+        app.open_game(appid);
     }
 }
 
@@ -228,55 +308,60 @@ fn move_selection(selected: usize, count: usize, columns: usize, keys: &Keys) ->
     pos
 }
 
-fn card(ui: &mut Ui, game: &Game, selected: bool) -> egui::Response {
-    let size = egui::vec2(CARD_WIDTH, COVER_HEIGHT + LABEL_HEIGHT);
+fn card(ui: &mut Ui, game: &Game, selected: bool, width: f32, meta: &str, fraction: Option<f32>) -> egui::Response {
+    let size = egui::vec2(width, (width * 1.5) + LABEL_HEIGHT);
     let (rect, response) = ui.allocate_exact_size(size, Sense::click());
     let response = response
         .on_hover_cursor(CursorIcon::PointingHand)
-        .on_hover_text(format!(
-            "{}\n{} · app {}",
-            game.name,
-            fmt::size(game.size_bytes),
-            game.appid
-        ));
-    response.widget_info(|| {
-        egui::WidgetInfo::labeled(egui::Role::Button, true, game.name.as_str())
-    });
+        .on_hover_text(format!("{}\n{} · app {}", game.name, fmt::size(game.size_bytes), game.appid));
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, game.name.as_str()));
     if !ui.is_rect_visible(rect) {
         return response;
     }
 
-    let cover_rect = Rect::from_min_size(rect.min, egui::vec2(CARD_WIDTH, COVER_HEIGHT));
-    paint_cover(ui, game, cover_rect, 6);
+    let active = selected || response.has_focus();
+    // The cover grows a little under the pointer or the selection.
+    let lift = ui.ctx().animate_bool_with_time(response.id, active || response.hovered(), 0.12);
+    let cover_rect = Rect::from_min_size(rect.min, egui::vec2(width, width * 1.5)).expand(3.0 * lift);
+    paint_cover(ui, game, cover_rect, 10);
+    if !active && !response.hovered() {
+        // Rest state sits back so the selected cover stands out.
+        ui.painter().rect_filled(cover_rect, CornerRadius::same(10), egui::Color32::from_black_alpha(36));
+    }
+    if active {
+        ui.painter().rect_stroke(
+            cover_rect.expand(3.0),
+            CornerRadius::same(13),
+            Stroke::new(2.0, theme::ACCENT),
+            StrokeKind::Outside,
+        );
+    }
 
-    let visuals = ui.visuals();
-    let stroke = if selected || response.has_focus() {
-        Stroke::new(2.5, visuals.selection.bg_fill)
-    } else if response.hovered() {
-        Stroke::new(1.5, visuals.widgets.hovered.fg_stroke.color)
-    } else {
-        Stroke::NONE
-    };
-    ui.painter()
-        .rect_stroke(cover_rect, CornerRadius::same(6), stroke, StrokeKind::Outside);
+    // How far through the achievements, as a thin line under the cover.
+    let top = rect.min.y + (width * 1.5) + 10.0;
+    if let Some(fraction) = fraction {
+        let track = Rect::from_min_size(egui::pos2(rect.min.x, top), egui::vec2(width, 3.0));
+        ui.painter().rect_filled(track, CornerRadius::same(2), theme::RAISED);
+        let mut filled = track;
+        filled.set_width(width * fraction.clamp(0.0, 1.0));
+        let color = if fraction >= 1.0 { theme::GREEN } else { theme::ACCENT };
+        ui.painter().rect_filled(filled, CornerRadius::same(2), color);
+    }
 
-    // Name: up to two lines, elided.
-    let color = if selected {
-        visuals.strong_text_color()
-    } else {
-        visuals.text_color()
-    };
-    let mut job = LayoutJob::simple(
-        game.name.clone(),
-        TextStyle::Small.resolve(ui.style()),
-        color,
-        CARD_WIDTH,
-    );
-    job.wrap.max_rows = 2;
+    let color = if active { theme::TEXT } else { egui::Color32::from_rgb(0xDD, 0xDD, 0xE4) };
+    let mut job = LayoutJob::simple(game.name.clone(), theme::semibold(14.0), color, width);
+    job.wrap.max_rows = 1;
+    job.wrap.break_anywhere = true;
     job.wrap.overflow_character = Some('…');
     let galley = ui.painter().layout_job(job);
-    let pos = egui::pos2(rect.min.x, cover_rect.max.y + 6.0);
-    ui.painter().galley(pos, galley, color);
+    ui.painter().galley(egui::pos2(rect.min.x, top + 10.0), galley, color);
+    ui.painter().text(
+        egui::pos2(rect.min.x, top + 32.0),
+        egui::Align2::LEFT_TOP,
+        meta.to_uppercase(),
+        theme::mono(11.0),
+        theme::MUTED,
+    );
 
     response
 }

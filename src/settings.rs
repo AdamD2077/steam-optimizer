@@ -1,6 +1,6 @@
 //! The few choices the app remembers between runs.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::PathBuf;
 
@@ -17,6 +17,19 @@ pub struct Settings {
     /// Model chosen per AI backend, by the backend's label. A missing entry
     /// means the tool's own default.
     pub models: BTreeMap<String, String>,
+    /// The stop on the performance-to-quality slider, per game.
+    pub levels: BTreeMap<u32, usize>,
+    /// The AI to use, by its backend's label; the first one found if unset
+    /// or not installed.
+    pub backend: Option<String>,
+    /// Do not start the AI on its own when a recorded session ends.
+    pub manual_analysis: bool,
+    /// The Proton build to prefer, by its name in the system scan.
+    pub proton: Option<String>,
+    /// The first-run setup screen has been finished or skipped.
+    pub setup_done: bool,
+    /// Pinned achievements per game, by the achievement's id.
+    pub pins: BTreeMap<u32, BTreeSet<String>>,
 }
 
 fn file() -> Option<PathBuf> {
@@ -60,6 +73,27 @@ impl Settings {
         };
     }
 
+    /// The slider stop for a game; the middle one unless it was moved.
+    pub fn level_for(&self, appid: u32) -> usize {
+        let last = crate::agent::LEVELS.len() - 1;
+        self.levels.get(&appid).copied().unwrap_or(crate::agent::DEFAULT_LEVEL).min(last)
+    }
+
+    pub fn is_pinned(&self, appid: u32, achievement: &str) -> bool {
+        self.pins.get(&appid).is_some_and(|set| set.contains(achievement))
+    }
+
+    /// Pin an achievement, or unpin it if it is pinned.
+    pub fn toggle_pin(&mut self, appid: u32, achievement: &str) {
+        let set = self.pins.entry(appid).or_default();
+        if !set.remove(achievement) {
+            set.insert(achievement.to_owned());
+        }
+        if set.is_empty() {
+            self.pins.remove(&appid);
+        }
+    }
+
     /// The model to ask `backend` for, if one is chosen and usable.
     pub fn model_for(&self, backend: &str) -> Option<String> {
         self.models.get(backend).filter(|m| valid_model(m)).cloned()
@@ -69,6 +103,16 @@ impl Settings {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pins_toggle_per_game() {
+        let mut settings = Settings::default();
+        settings.toggle_pin(10, "A");
+        assert!(settings.is_pinned(10, "A") && !settings.is_pinned(11, "A"));
+        settings.toggle_pin(10, "A");
+        assert!(!settings.is_pinned(10, "A"));
+        assert!(settings.pins.is_empty(), "no empty entries are left behind");
+    }
 
     #[test]
     fn model_names_cannot_be_options_or_shell_text() {

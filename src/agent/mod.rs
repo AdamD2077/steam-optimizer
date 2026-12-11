@@ -6,9 +6,11 @@
 //! (a local model through Ollama, with our own tools) fits it too. The two
 //! CLI backends share the process handling in [`cli`].
 
+mod achieve;
 mod claude;
 mod cli;
 mod codex;
+pub mod ollama;
 mod prompt;
 mod proposal;
 
@@ -19,42 +21,73 @@ use std::sync::{Arc, Mutex, PoisonError};
 use crate::sandbox;
 use crate::steam::GamePaths;
 
+pub use achieve::{is_web_link, Brief, Guide, Route, Stop};
 #[cfg(test)]
 pub use cli::run as run_cli;
 pub use cli::{tail, Invocation};
-pub use proposal::{ConfigEdit, Proposal, Recommendation};
+#[cfg(test)]
+pub use proposal::{Choice, Recommendation};
+pub use proposal::{ConfigEdit, Fps, GameSetting, Plan, Proposal, Source, DEFAULT_LEVEL, LEVELS};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Mode {
-    /// Best image quality that still holds a stable frame rate.
-    Fidelity,
-    /// Highest and most consistent frame rate.
-    Performance,
+/// What the agent is asked to do.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Task {
+    /// Research the game and propose settings from scratch.
+    Optimize,
+    /// Propose the next round from a recorded play session. `report` is
+    /// the text from `monitor::report`.
+    Monitor { report: String },
+    /// Research how one achievement is earned.
+    Guide { target: Brief },
+    /// Plan the order to earn these locked achievements in.
+    Path { achievements: Vec<Brief> },
 }
 
-impl Mode {
-    pub fn label(self) -> &'static str {
+/// What a finished task returned.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Answer {
+    Plan(Plan),
+    Guide(Guide),
+    Route(Route),
+}
+
+impl Answer {
+    pub fn into_plan(self) -> Result<Plan, AgentError> {
         match self {
-            Mode::Fidelity => "Fidelity",
-            Mode::Performance => "Performance",
+            Answer::Plan(plan) => Ok(plan),
+            _ => Err(AgentError::BadProposal("the answer is not a settings plan".into())),
         }
     }
 }
 
-/// What the agent is asked to do.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Task {
-    /// Research the game and propose settings from scratch.
-    Optimize(Mode),
-    /// Propose the next round from a recorded play session. `report` is
-    /// the text from `monitor::report`.
-    Monitor { mode: Mode, report: String },
-}
-
 impl Task {
-    pub fn mode(&self) -> Mode {
+    /// Achievement tasks are web research only: no file tools, and the
+    /// game's folders are not handed to the agent.
+    pub fn web_only(&self) -> bool {
+        matches!(self, Task::Guide { .. } | Task::Path { .. })
+    }
+
+    /// JSON Schema of the answer this task expects.
+    fn schema(&self) -> String {
         match self {
-            Task::Optimize(mode) | Task::Monitor { mode, .. } => *mode,
+            Task::Optimize | Task::Monitor { .. } => proposal::schema(),
+            Task::Guide { .. } => achieve::guide_schema(),
+            Task::Path { .. } => achieve::route_schema(),
+        }
+    }
+
+    /// The schema on one line, for passing as a command-line argument.
+    fn schema_compact(&self) -> String {
+        let schema = self.schema();
+        serde_json::from_str::<serde_json::Value>(&schema).map(|v| v.to_string()).unwrap_or(schema)
+    }
+
+    /// Check the agent's JSON and turn it into this task's answer.
+    fn parse(&self, value: serde_json::Value) -> Result<Answer, AgentError> {
+        match self {
+            Task::Optimize | Task::Monitor { .. } => proposal::from_value(value).map(Answer::Plan),
+            Task::Guide { .. } => achieve::guide_from(value).map(Answer::Guide),
+            Task::Path { achievements } => achieve::route_from(value, achievements).map(Answer::Route),
         }
     }
 }
@@ -75,6 +108,8 @@ pub struct Request {
     pub sandbox: sandbox::Env,
     /// Frame rate to aim for; `None` aims for the display's refresh rate.
     pub fps_target: Option<u32>,
+    /// The Proton build the user prefers, by its name in the system scan.
+    pub proton: Option<String>,
     /// Model to ask the backend for; `None` is the tool's default. Checked
     /// with `settings::valid_model` before it gets here.
     pub model: Option<String>,
@@ -215,16 +250,53 @@ pub trait Backend: Send + Sync {
         request: &Request,
         log: &mut dyn FnMut(LogLine),
         cancel: &CancelToken,
-    ) -> Result<Proposal, AgentError>;
+    ) -> Result<Answer, AgentError>;
 }
 
-/// The backends whose CLI is installed, in display order.
+/// A backend the app knows how to use, whether or not it is installed.
+pub struct Known {
+    /// The same text as the backend's `label()`.
+    pub label: &'static str,
+    /// What it is, for the Settings screen.
+    pub what: &'static str,
+    /// How to get it when it is missing.
+    pub missing: &'static str,
+    /// What the user should know when choosing it.
+    pub note: &'static str,
+}
+
+/// Every backend, in display order.
+pub const KNOWN: [Known; 3] = [
+    Known {
+        label: "Claude Code",
+        what: "Claude subscription",
+        missing: "Install `claude` and log in once.",
+        note: "Web search · sandboxed",
+    },
+    Known {
+        label: "Codex",
+        what: "ChatGPT subscription",
+        missing: "Install `codex` and log in once.",
+        note: "Web search · sandboxed",
+    },
+    Known {
+        label: ollama::LABEL,
+        what: "Local model on this PC",
+        missing: "Start Ollama and pull a model.",
+        note: "Private · no web search · weaker advice",
+    },
+];
+
+/// The backends that can be used right now, in display order.
 pub fn available_backends() -> Vec<Arc<dyn Backend>> {
     let mut backends: Vec<Arc<dyn Backend>> = Vec::new();
     if let Some(backend) = claude::ClaudeCode::detect() {
         backends.push(Arc::new(backend));
     }
     if let Some(backend) = codex::Codex::detect() {
+        backends.push(Arc::new(backend));
+    }
+    if let Some(backend) = ollama::Ollama::detect() {
         backends.push(Arc::new(backend));
     }
     backends

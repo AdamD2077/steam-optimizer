@@ -9,12 +9,14 @@ use std::path::PathBuf;
 use serde_json::Value;
 
 use super::cli::{self, Invocation};
-use super::{proposal, prompt, AgentError, Backend, CancelToken, LogKind, LogLine, Proposal, Request};
+use super::{prompt, AgentError, Answer, Backend, CancelToken, LogKind, LogLine, Request};
 use crate::{paths, sandbox};
 
 /// The only tools the agent gets: read files, search files, search and read
 /// the web. Nothing that writes or runs commands.
 const TOOLS: &str = "Read,Glob,Grep,WebSearch,WebFetch";
+/// For achievement research: the web, and no files at all.
+const WEB_TOOLS: &str = "WebSearch,WebFetch";
 
 pub struct ClaudeCode {
     program: PathBuf,
@@ -26,6 +28,8 @@ impl ClaudeCode {
     }
 
     fn invocation(&self, request: &Request) -> Invocation {
+        let web_only = request.task.web_only();
+        let tools = if web_only { WEB_TOOLS } else { TOOLS };
         let mut args: Vec<OsString> = [
             "--print",
             "--output-format",
@@ -42,15 +46,15 @@ impl ClaudeCode {
             "--permission-prompts",
             "none",
             "--tools",
-            TOOLS,
+            tools,
             "--allowedTools",
-            TOOLS,
+            tools,
             "--json-schema",
         ]
         .into_iter()
         .map(OsString::from)
         .collect();
-        args.push(proposal::schema_compact().into());
+        args.push(request.task.schema_compact().into());
 
         if let Some(model) = &request.model {
             args.extend(["--model".into(), model.into()]);
@@ -58,7 +62,7 @@ impl ClaudeCode {
 
         // --add-dir takes a list, so it goes last.
         let dirs: Vec<_> = request.paths.all().into_iter().filter(|p| p.is_dir()).collect();
-        if !dirs.is_empty() {
+        if !dirs.is_empty() && !web_only {
             args.push("--add-dir".into());
             args.extend(dirs.into_iter().map(OsString::from));
         }
@@ -87,7 +91,7 @@ impl Backend for ClaudeCode {
         request: &Request,
         log: &mut dyn FnMut(LogLine),
         cancel: &CancelToken,
-    ) -> Result<Proposal, AgentError> {
+    ) -> Result<Answer, AgentError> {
         // Claude Code keeps its login in ~/.claude and ~/.claude.json.
         let home = &request.sandbox.home;
         let state = match std::env::var_os("CLAUDE_CONFIG_DIR") {
@@ -105,7 +109,7 @@ impl Backend for ClaudeCode {
         let stderr = cli::run(&invocation, cancel, &mut |line| {
             stream.line(line).into_iter().for_each(&mut *log);
         })?;
-        stream.finish(&stderr)
+        request.task.parse(stream.finish(&stderr)?)
     }
 }
 
@@ -190,9 +194,10 @@ impl Stream {
         }
     }
 
-    fn finish(self, stderr: &str) -> Result<Proposal, AgentError> {
+    /// The agent's JSON answer, not yet checked.
+    fn finish(self, stderr: &str) -> Result<Value, AgentError> {
         if let Some(value) = self.structured.or(self.tool_output) {
-            return proposal::from_value(value);
+            return Ok(value);
         }
         Err(AgentError::NoProposal(self.error.unwrap_or_else(|| stderr.to_owned())))
     }
@@ -217,7 +222,7 @@ fn describe_tool(name: &str, input: &Value) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::agent::{Mode, Task};
+    use crate::agent::Task;
     use crate::steam::GamePaths;
 
     fn feed(lines: &[&str]) -> (Stream, Vec<LogLine>) {
@@ -254,20 +259,20 @@ mod tests {
     #[test]
     fn takes_the_proposal_from_the_result_event() {
         let (stream, log) = feed(&[
-            r#"{"type":"assistant","message":{"content":[{"type":"tool_use","name":"StructuredOutput","input":{"summary":"draft"}}]}}"#,
-            r#"{"type":"result","subtype":"success","is_error":false,"result":"","structured_output":{"summary":"final","proton":null,"launch_options":null,"config_edits":[],"manual_settings":[],"sources":[],"warnings":[]}}"#,
+            r#"{"type":"assistant","message":{"content":[{"type":"tool_use","name":"StructuredOutput","input":{"finding":"draft","levels":[{},{},{},{},{}]}}]}}"#,
+            r#"{"type":"result","subtype":"success","is_error":false,"result":"","structured_output":{"finding":"final","current_fps":null,"levels":[{},{},{},{},{}]}}"#,
         ]);
         assert_eq!(log, [LogLine::new(LogKind::Info, "Writing the proposal…")]);
-        assert_eq!(stream.finish("").expect("proposal").summary, "final");
+        assert_eq!(stream.finish("").expect("proposal")["finding"], "final");
     }
 
     #[test]
     fn falls_back_to_the_structured_output_tool_call() {
         let (stream, _) = feed(&[
-            r#"{"type":"assistant","message":{"content":[{"type":"tool_use","name":"StructuredOutput","input":{"summary":"from tool"}}]}}"#,
+            r#"{"type":"assistant","message":{"content":[{"type":"tool_use","name":"StructuredOutput","input":{"finding":"from tool","levels":[{},{},{},{},{}]}}]}}"#,
             r#"{"type":"result","subtype":"success","is_error":false}"#,
         ]);
-        assert_eq!(stream.finish("").expect("proposal").summary, "from tool");
+        assert_eq!(stream.finish("").expect("proposal")["finding"], "from tool");
     }
 
     #[test]
@@ -294,7 +299,7 @@ mod tests {
         let request = Request {
             appid: 1,
             game_name: "Game".into(),
-            task: Task::Optimize(Mode::Fidelity),
+            task: Task::Optimize,
             scan_json: "{}".into(),
             paths: GamePaths {
                 install_dir: install.clone(),
@@ -309,6 +314,7 @@ mod tests {
                 runtime_dir: None,
             },
             fps_target: None,
+            proton: None,
             model: None,
         };
         let inv = ClaudeCode { program: "/usr/bin/claude".into() }.invocation(&request);
@@ -328,6 +334,6 @@ mod tests {
         // Only the folder that exists is added, and it comes last.
         assert_eq!(args[args.len() - 2..], ["--add-dir".to_owned(), install.display().to_string()]);
         assert_eq!(inv.cwd, request.workdir);
-        assert!(inv.stdin.contains("FIDELITY:"));
+        assert!(inv.stdin.contains("3. BALANCED:"));
     }
 }

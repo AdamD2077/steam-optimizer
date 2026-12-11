@@ -1,137 +1,85 @@
-//! Page for one game: a header, then one tab per thing you can do.
+//! The shell of a game's Optimize page: back link, page width, keys, and
+//! where the game lives. The page itself is `optimize::page`.
 
-use eframe::egui::{self, Key, Modifiers, Rect, RichText, Sense, Ui};
+use eframe::egui::{self, Key, Modifiers, RichText, Ui};
 
-use super::{key_value_grid, library, monitor, open_folder, optimize, row, theme, App};
+use super::{key_value_grid, open_folder, optimize, row, theme, App};
 use crate::fmt;
 use crate::steam::Game;
 
+/// The part of the page a link asked for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum GameTab {
     Optimize,
     Monitor,
-    Changes,
-    Details,
 }
 
 impl GameTab {
-    const ALL: [(GameTab, Key); 4] = [
-        (GameTab::Optimize, Key::Num1),
-        (GameTab::Monitor, Key::Num2),
-        (GameTab::Changes, Key::Num3),
-        (GameTab::Details, Key::Num4),
-    ];
-
-    /// Used by `--screenshot` to open a tab by name.
+    /// Used by `--screenshot` to open the page by name.
     pub fn from_name(name: &str) -> Option<Self> {
         match name {
-            "optimize" => Some(GameTab::Optimize),
+            "optimize" | "changes" | "details" => Some(GameTab::Optimize),
             "monitor" => Some(GameTab::Monitor),
-            "changes" => Some(GameTab::Changes),
-            "details" => Some(GameTab::Details),
             _ => None,
         }
     }
 }
 
+/// The design's page width.
+const MAX_WIDTH: f32 = 1120.0;
+
 pub fn show(app: &mut App, ui: &mut Ui, appid: u32) {
     let escape = ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape));
-    let back = ui.button("⬅ Library").on_hover_text("Escape").clicked();
-    if escape || back {
-        app.go_back();
-        return;
-    }
-
-    // Cloned so the tabs below can borrow the app mutably.
+    // Cloned so the page below can borrow the app mutably.
     let Some(game) = app.library.games.iter().find(|g| g.appid == appid).cloned() else {
         // The library was reloaded and the game is gone.
         ui.label("This game is no longer installed.");
         return;
     };
     let game = &game;
-    optimize::prepare(app, game);
-    // A newly opened game starts on its first tab.
-    if app.game_tab.0 != appid {
-        app.game_tab = (appid, GameTab::Optimize);
+    if escape {
+        app.go_back();
+        return;
     }
-    for (tab, key) in GameTab::ALL {
-        if ui.input_mut(|i| i.consume_key(Modifiers::ALT, key)) {
-            app.game_tab.1 = tab;
+    optimize::prepare(app, game);
+    if ui.memory(|m| m.focused().is_none()) {
+        let step = ui.input_mut(|i| {
+            i32::from(i.consume_key(Modifiers::NONE, Key::ArrowRight))
+                - i32::from(i.consume_key(Modifiers::NONE, Key::ArrowLeft))
+        });
+        if step != 0 {
+            optimize::step_level(app, appid, step);
         }
     }
 
+    let mut back = false;
     egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
-        // One readable column, centred on a wide window.
-        let side = ((ui.available_width() - theme::CONTENT_WIDTH) / 2.0).max(0.0);
-        egui::Frame::new()
-            .inner_margin(egui::Margin { left: side.min(120.0) as i8, ..Default::default() })
-            .show(ui, |ui| {
-                ui.set_max_width(theme::CONTENT_WIDTH);
-                header(app, ui, game);
-                tab_bar(app, ui, game);
-                optimize::steam_status(app, ui);
-                match app.game_tab.1 {
-                    GameTab::Optimize => optimize::optimize_tab(app, ui, game),
-                    GameTab::Monitor => monitor::show(app, ui, game),
-                    GameTab::Changes => optimize::changes_tab(app, ui, game),
-                    GameTab::Details => details(ui, game),
-                }
-                ui.add_space(16.0);
+        let width = (ui.available_width() - 80.0).clamp(320.0, MAX_WIDTH);
+        let side = ((ui.available_width() - width) / 2.0).max(0.0);
+        ui.horizontal_top(|ui| {
+            ui.add_space(side);
+            ui.vertical(|ui| {
+                ui.set_width(width);
+                ui.add_space(12.0);
+                let link = egui::Button::new(RichText::new(format!("⬅  {}", game.name)).color(theme::MUTED))
+                    .frame(false)
+                    .min_size(egui::vec2(0.0, 36.0));
+                back = ui.add(link).on_hover_text("Escape").clicked();
+                ui.add_space(4.0);
+                optimize::page(app, ui, game);
+                ui.add_space(32.0);
             });
+        });
     });
+    if back {
+        app.go_back();
+        return;
+    }
     optimize::handle_action(app, game, ui.ctx());
 }
 
-/// Cover, name, the facts worth a glance, and the goal for this game.
-fn header(app: &mut App, ui: &mut Ui, game: &Game) {
-    ui.horizontal(|ui| {
-        let (cover, _) = ui.allocate_exact_size(egui::vec2(84.0, 126.0), Sense::hover());
-        library::paint_cover(ui, game, Rect::from_min_size(cover.min, cover.size()), 6);
-        ui.add_space(6.0);
-        ui.vertical(|ui| {
-            ui.heading(&game.name);
-            let played = if game.last_played == 0 {
-                "never played".to_owned()
-            } else {
-                format!("last played {}", fmt::date(game.last_played))
-            };
-            let runs = if game.compatdata.is_some() { "Proton" } else { "native Linux" };
-            ui.weak(format!("{} · {played} · {runs}", fmt::size(game.size_bytes)));
-            ui.add_space(6.0);
-            optimize::goal_bar(app, ui, game);
-        });
-    });
-    ui.add_space(4.0);
-}
-
-fn tab_bar(app: &mut App, ui: &mut Ui, game: &Game) {
-    let changes = optimize::active_changes(app, game.appid);
-    ui.horizontal(|ui| {
-        ui.spacing_mut().button_padding = egui::vec2(14.0, 7.0);
-        for (index, (tab, _)) in GameTab::ALL.into_iter().enumerate() {
-            let label = match tab {
-                GameTab::Optimize => "Optimize".to_owned(),
-                GameTab::Monitor => "Monitor".to_owned(),
-                GameTab::Changes if changes > 0 => format!("Changes ({changes})"),
-                GameTab::Changes => "Changes".to_owned(),
-                GameTab::Details => "Details".to_owned(),
-            };
-            let selected = app.game_tab.1 == tab;
-            if ui
-                .selectable_label(selected, RichText::new(label).size(16.0))
-                .on_hover_text(format!("Alt+{}", index + 1))
-                .clicked()
-            {
-                app.game_tab.1 = tab;
-            }
-        }
-    });
-    ui.separator();
-}
-
-fn details(ui: &mut Ui, game: &Game) {
+pub(super) fn details(ui: &mut Ui, game: &Game) {
     theme::card(ui, |ui| {
-        theme::title(ui, "Where this game lives");
         key_value_grid(ui, "game_details", |ui| {
             row(ui, "App ID", game.appid.to_string());
             row(ui, "Size on disk", fmt::size(game.size_bytes));
