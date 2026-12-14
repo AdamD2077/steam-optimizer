@@ -28,8 +28,50 @@ pub struct Settings {
     pub proton: Option<String>,
     /// The first-run setup screen has been finished or skipped.
     pub setup_done: bool,
+    /// Where pinned achievements are shown over a running game.
+    pub pin_place: Place,
     /// Pinned achievements per game, by the achievement's id.
     pub pins: BTreeMap<u32, BTreeSet<String>>,
+}
+
+/// A spot on the screen for the pinned achievements, or nowhere.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Place {
+    #[default]
+    Off,
+    TopLeft,
+    Top,
+    TopRight,
+    Left,
+    Right,
+    BottomLeft,
+    Bottom,
+    BottomRight,
+}
+
+impl Place {
+    /// The spots as they lie on the screen, row by row; the middle of
+    /// the screen is not one.
+    pub const GRID: [[Option<Place>; 3]; 3] = [
+        [Some(Place::TopLeft), Some(Place::Top), Some(Place::TopRight)],
+        [Some(Place::Left), None, Some(Place::Right)],
+        [Some(Place::BottomLeft), Some(Place::Bottom), Some(Place::BottomRight)],
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Place::Off => "Off",
+            Place::TopLeft => "Top left",
+            Place::Top => "Top",
+            Place::TopRight => "Top right",
+            Place::Left => "Left",
+            Place::Right => "Right",
+            Place::BottomLeft => "Bottom left",
+            Place::Bottom => "Bottom",
+            Place::BottomRight => "Bottom right",
+        }
+    }
 }
 
 fn file() -> Option<PathBuf> {

@@ -62,7 +62,7 @@ impl ClaudeCode {
 
         // --add-dir takes a list, so it goes last.
         let dirs: Vec<_> = request.paths.all().into_iter().filter(|p| p.is_dir()).collect();
-        if !dirs.is_empty() && !web_only {
+        if !dirs.is_empty() && !web_only && !request.task.save_check() {
             args.push("--add-dir".into());
             args.extend(dirs.into_iter().map(OsString::from));
         }
@@ -308,6 +308,7 @@ mod tests {
             },
             workdir: tmp.path().join("work"),
             anti_cheat: Vec::new(),
+            heroic: false,
             sandbox: crate::sandbox::Env {
                 bwrap: "/usr/bin/bwrap".into(),
                 home: "/home/u".into(),

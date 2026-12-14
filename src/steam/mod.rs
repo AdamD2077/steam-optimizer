@@ -170,6 +170,50 @@ pub struct Game {
     /// Proton prefix, if the game has been run through Proton.
     pub compatdata: Option<PathBuf>,
     pub cover: Option<Cover>,
+    /// Set for a game installed through Heroic instead of Steam.
+    pub heroic: Option<crate::heroic::Entry>,
+}
+
+impl Game {
+    /// Does any process of this game run for this user?
+    pub fn is_running(&self) -> bool {
+        match &self.heroic {
+            Some(_) => crate::heroic::is_running(&self.install_dir),
+            None => config::is_game_running(self.appid),
+        }
+    }
+
+    /// A Linux build, as opposed to a Windows one run through Proton or Wine.
+    pub fn is_native(&self) -> bool {
+        match &self.heroic {
+            Some(entry) => !entry.windows,
+            None => self.compatdata.is_none(),
+        }
+    }
+
+    /// Steam games have a ProtonDB page, achievements and Steam's own
+    /// per-game settings; Heroic games have none of them.
+    pub fn on_steam(&self) -> bool {
+        self.heroic.is_none()
+    }
+}
+
+/// The Windows user folders inside a Proton or Wine prefix. Steam and
+/// Heroic's Proton keep the prefix in `pfx/` with one user, `steamuser`;
+/// plain Wine has `drive_c` at the top and names the user after the login.
+pub fn windows_users(prefix: &Path) -> Vec<PathBuf> {
+    let pfx = prefix.join("pfx");
+    let root = if pfx.is_dir() { pfx } else { prefix.to_owned() };
+    let mut users: Vec<PathBuf> = fs::read_dir(root.join("drive_c/users"))
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|entry| entry.path())
+        .filter(|path| path.is_dir() && !path.is_symlink())
+        .filter(|path| path.file_name().is_some_and(|name| name != "Public"))
+        .collect();
+    users.sort();
+    users
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -294,7 +338,10 @@ pub struct Scan {
 }
 
 pub fn scan() -> Scan {
-    scan_roots(find_roots())
+    let mut scan = scan_roots(find_roots());
+    scan.games.extend(crate::heroic::games());
+    scan.games.sort_by_cached_key(|g| (g.name.to_lowercase(), g.appid));
+    scan
 }
 
 pub fn scan_roots(roots: Vec<SteamRoot>) -> Scan {
@@ -367,6 +414,7 @@ pub fn scan_roots(roots: Vec<SteamRoot>) -> Scan {
                 last_played: manifest.last_played,
                 compatdata: compatdata.is_dir().then_some(compatdata),
                 cover: find_cover(&lib.root, manifest.appid),
+                heroic: None,
             });
         }
     }

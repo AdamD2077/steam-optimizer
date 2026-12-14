@@ -143,6 +143,7 @@ mod tests {
             last_played: 0,
             compatdata: None,
             cover: None,
+            heroic: None,
         }
     }
 

@@ -21,7 +21,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use crate::sandbox;
 use crate::steam::GamePaths;
 
-pub use achieve::{is_web_link, Brief, Guide, Route, Stop};
+pub use achieve::{is_web_link, Brief, Check, Guide, Route, Stop};
 #[cfg(test)]
 pub use cli::run as run_cli;
 pub use cli::{tail, Invocation};
@@ -41,6 +41,9 @@ pub enum Task {
     Guide { target: Brief },
     /// Plan the order to earn these locked achievements in.
     Path { achievements: Vec<Brief> },
+    /// Read the player's save and say what one achievement still needs.
+    /// `saves` are decoded copies in the scratch folder (see `savefile`).
+    Check { target: Brief, guide: Option<Guide>, saves: Vec<crate::savefile::Copy> },
 }
 
 /// What a finished task returned.
@@ -49,6 +52,7 @@ pub enum Answer {
     Plan(Plan),
     Guide(Guide),
     Route(Route),
+    Check(Check),
 }
 
 impl Answer {
@@ -67,12 +71,19 @@ impl Task {
         matches!(self, Task::Guide { .. } | Task::Path { .. })
     }
 
+    /// The save check reads only the decoded copies in the scratch folder,
+    /// so the game's folders are not handed to the agent for it either.
+    pub fn save_check(&self) -> bool {
+        matches!(self, Task::Check { .. })
+    }
+
     /// JSON Schema of the answer this task expects.
     fn schema(&self) -> String {
         match self {
             Task::Optimize | Task::Monitor { .. } => proposal::schema(),
             Task::Guide { .. } => achieve::guide_schema(),
             Task::Path { .. } => achieve::route_schema(),
+            Task::Check { .. } => achieve::check_schema(),
         }
     }
 
@@ -88,6 +99,7 @@ impl Task {
             Task::Optimize | Task::Monitor { .. } => proposal::from_value(value).map(Answer::Plan),
             Task::Guide { .. } => achieve::guide_from(value).map(Answer::Guide),
             Task::Path { achievements } => achieve::route_from(value, achievements).map(Answer::Route),
+            Task::Check { .. } => achieve::check_from(value).map(Answer::Check),
         }
     }
 }
@@ -104,6 +116,9 @@ pub struct Request {
     pub workdir: PathBuf,
     /// Anti-cheat systems found in the game's files, if any.
     pub anti_cheat: Vec<String>,
+    /// The game is run by Heroic, not Steam: there are no Steam launch
+    /// options or Steam Proton setting to propose.
+    pub heroic: bool,
     /// The sandbox every CLI backend must run inside.
     pub sandbox: sandbox::Env,
     /// Frame rate to aim for; `None` aims for the display's refresh rate.

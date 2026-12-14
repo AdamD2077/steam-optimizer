@@ -68,11 +68,11 @@ struct Keys {
 }
 
 pub fn show(app: &mut App, ui: &mut Ui) {
-    if app.library.roots.is_empty() {
+    if app.library.roots.is_empty() && app.library.games.is_empty() {
         empty_state(
             ui,
-            "No Steam install found",
-            "Looked in ~/.steam/steam, ~/.local/share/Steam and the Flatpak and Snap folders.",
+            "No Steam or Heroic games found",
+            "Looked in ~/.steam/steam, ~/.local/share/Steam, the Flatpak and Snap folders, and Heroic's config.",
         );
         return;
     }
@@ -143,7 +143,7 @@ pub fn show(app: &mut App, ui: &mut Ui) {
         ui.with_layout(egui::Layout::right_to_left(Align::Max), |ui| {
             ui.spacing_mut().item_spacing.x = 12.0;
             reload = super::home::big_button(ui, "Reload", theme::RAISED, theme::TEXT, 44.0, 20.0, 14.0)
-                .on_hover_text("Read the Steam libraries again (F5)")
+                .on_hover_text("Read the Steam and Heroic libraries again (F5)")
                 .clicked();
             ui.scope(|ui| {
                 let visuals = ui.visuals_mut();
@@ -209,7 +209,7 @@ pub fn show(app: &mut App, ui: &mut Ui) {
     }
     if shown.is_empty() {
         if app.library.games.is_empty() {
-            empty_state(ui, "No installed games", "Steam was found, but no games are installed.");
+            empty_state(ui, "No installed games", "Install a game in Steam or Heroic, then press F5.");
         } else {
             empty_state(ui, "No games match", "Press Escape to clear the search.");
         }
@@ -255,8 +255,13 @@ pub fn show(app: &mut App, ui: &mut Ui) {
                         if let Some(done) = done {
                             meta.push_str(&format!(" · {:.0}%", done.fraction() * 100.0));
                         }
+                        if let Some(entry) = &game.heroic {
+                            meta = format!("{} · {meta}", entry.store.label());
+                        }
                         let fraction = done.map(|a| a.fraction());
-                        let response = card(ui, game, position == app.selected, width, &meta, fraction);
+                        let response = theme::entering(ui, row_index * 2 + col, |ui| {
+                            card(ui, game, position == app.selected, width, &meta, fraction)
+                        });
                         if response.gained_focus() {
                             // Tab navigation moves the selection with it.
                             app.selected = position;
@@ -313,7 +318,10 @@ fn card(ui: &mut Ui, game: &Game, selected: bool, width: f32, meta: &str, fracti
     let (rect, response) = ui.allocate_exact_size(size, Sense::click());
     let response = response
         .on_hover_cursor(CursorIcon::PointingHand)
-        .on_hover_text(format!("{}\n{} · app {}", game.name, fmt::size(game.size_bytes), game.appid));
+        .on_hover_text(match &game.heroic {
+            Some(entry) => format!("{}\n{} · {} (Heroic)", game.name, fmt::size(game.size_bytes), entry.store.label()),
+            None => format!("{}\n{} · app {}", game.name, fmt::size(game.size_bytes), game.appid),
+        });
     response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, game.name.as_str()));
     if !ui.is_rect_visible(rect) {
         return response;
@@ -343,7 +351,7 @@ fn card(ui: &mut Ui, game: &Game, selected: bool, width: f32, meta: &str, fracti
         let track = Rect::from_min_size(egui::pos2(rect.min.x, top), egui::vec2(width, 3.0));
         ui.painter().rect_filled(track, CornerRadius::same(2), theme::RAISED);
         let mut filled = track;
-        filled.set_width(width * fraction.clamp(0.0, 1.0));
+        filled.set_width(width * fraction.clamp(0.0, 1.0) * theme::fill_in(ui));
         let color = if fraction >= 1.0 { theme::GREEN } else { theme::ACCENT };
         ui.painter().rect_filled(filled, CornerRadius::same(2), color);
     }
@@ -431,6 +439,7 @@ mod tests {
             last_played: 0,
             compatdata: None,
             cover: None,
+            heroic: None,
         }
     }
 

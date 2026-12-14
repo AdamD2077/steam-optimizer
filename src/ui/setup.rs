@@ -37,6 +37,8 @@ pub struct State {
     pull_error: Option<String>,
     /// Which step is showing, from 0.
     step: usize,
+    /// The step drawn last frame, to see a change of step.
+    drawn: Option<usize>,
 }
 
 impl State {
@@ -577,6 +579,10 @@ fn tools_step(app: &mut App, ui: &mut Ui) {
 pub fn show(app: &mut App, ui: &mut Ui) {
     app.poll_pull(ui.ctx());
     let step = app.setup.step.min(STEPS.len() - 1);
+    if app.setup.drawn != Some(step) {
+        app.setup.drawn = Some(step);
+        theme::restart_enter(ui.ctx());
+    }
     let last = step + 1 == STEPS.len();
     let mut choose = None;
     let mut check = false;
@@ -603,12 +609,18 @@ pub fn show(app: &mut App, ui: &mut Ui) {
                 ui.add_space(6.0);
                 ui.label(RichText::new(about).color(theme::MUTED));
                 ui.add_space(20.0);
-                match step {
-                    0 => ai_step(app, ui, &mut choose),
-                    1 => pc_step(app, ui),
-                    2 => proton_step(app, ui),
-                    _ => tools_step(app, ui),
-                }
+                // Each step fades in and settles upward.
+                let arrived = theme::enter(ui, 0);
+                ui.scope(|ui| {
+                    ui.multiply_opacity(arrived);
+                    ui.add_space((1.0 - arrived) * 14.0);
+                    match step {
+                        0 => ai_step(app, ui, &mut choose),
+                        1 => pc_step(app, ui),
+                        2 => proton_step(app, ui),
+                        _ => tools_step(app, ui),
+                    }
+                });
 
                 ui.add_space(16.0);
                 ui.horizontal(|ui| {

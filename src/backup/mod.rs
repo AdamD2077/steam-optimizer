@@ -543,7 +543,7 @@ impl Store {
             file: file.to_owned(),
             key: match kind {
                 ChangeKind::Proton => "Proton version",
-                ChangeKind::LaunchOptions | ChangeKind::File => "Steam launch options",
+                ChangeKind::LaunchOptions | ChangeKind::File => "Launch options",
             }
             .to_owned(),
             old_value,
@@ -1032,7 +1032,7 @@ mod tests {
             })
             .expect("apply");
         assert_eq!(change.kind, ChangeKind::LaunchOptions);
-        assert_eq!(change.key, "Steam launch options");
+        assert_eq!(change.key, "Launch options");
         let backup = change.backup.clone().expect("backup");
         assert_eq!(fs::read_to_string(&backup).expect("read"), "old contents", "backed up before the write");
 

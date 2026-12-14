@@ -13,7 +13,7 @@ use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
 
-use super::{proposal, prompt, AgentError, Answer, Backend, CancelToken, LogKind, LogLine, Request};
+use super::{proposal, prompt, AgentError, Answer, Backend, CancelToken, LogKind, LogLine, Request, Task};
 use crate::backup;
 use crate::steam::GamePaths;
 
@@ -125,7 +125,7 @@ fn score(path: &Path) -> usize {
 fn gather(paths: &GamePaths) -> Vec<(PathBuf, String)> {
     let mut roots: Vec<PathBuf> = vec![paths.install_dir.clone()];
     // Of a Proton prefix only the Windows user's files: the rest is Windows itself.
-    roots.extend(paths.compatdata.iter().map(|prefix| prefix.join("pfx/drive_c/users/steamuser")));
+    roots.extend(paths.compatdata.iter().flat_map(|prefix| crate::steam::windows_users(prefix)));
     roots.extend(paths.userdata.iter().cloned());
     roots.extend(paths.native_config.iter().cloned());
 
@@ -183,6 +183,14 @@ fn local_notes(request: &Request, files: &[(PathBuf, String)]) -> String {
         "\n## This run is offline\nYou cannot search the web or open files in this run; ignore \
          any step above that says to. Work from what you know about this game and its engine",
     );
+    if request.task.save_check() {
+        p.push_str(
+            ". The save files are given in full below; read them there. If you do not know \
+             the full list of what the achievement requires, say so in \"note\" instead of \
+             inventing one.\n",
+        );
+        return p;
+    }
     if request.task.web_only() {
         p.push_str(
             ". If you are not sure how something is earned, say so plainly instead of \
@@ -208,6 +216,23 @@ fn local_notes(request: &Request, files: &[(PathBuf, String)]) -> String {
     p
 }
 
+/// The decoded saves of a save check, to go into the prompt: a local model
+/// has no tools to open them with.
+fn save_texts(request: &Request) -> Result<String, AgentError> {
+    let Task::Check { saves, .. } = &request.task else { return Ok(String::new()) };
+    let mut p = String::from("\n## The save files\n");
+    for save in saves {
+        let Ok(text) = fs::read_to_string(request.workdir.join(&save.name)) else { continue };
+        p.push_str(&format!("### {}\n```\n{}\n```\n", save.name, text.trim_end()));
+        if p.len() > MAX_TOTAL_CHARS {
+            return Err(AgentError::Setup(
+                "this game's save is too large for a local model; choose Claude Code or Codex in Settings".into(),
+            ));
+        }
+    }
+    Ok(p)
+}
+
 impl Backend for Ollama {
     fn label(&self) -> &'static str {
         LABEL
@@ -229,8 +254,10 @@ impl Backend for Ollama {
                 AgentError::Setup("Ollama has no model installed (try `ollama pull`)".into())
             })?,
         };
-        let files = if request.task.web_only() { Vec::new() } else { gather(&request.paths) };
-        if !request.task.web_only() {
+        let reads_settings = !request.task.web_only() && !request.task.save_check();
+        let files = if reads_settings { gather(&request.paths) } else { Vec::new() };
+        let saves = save_texts(request)?;
+        if reads_settings {
             let names: Vec<String> = files
                 .iter()
                 .filter_map(|(path, _)| Some(path.file_name()?.to_string_lossy().into_owned()))
@@ -243,7 +270,7 @@ impl Backend for Ollama {
                 },
             ));
         }
-        let content = format!("{}{}", prompt::build(request), local_notes(request, &files));
+        let content = format!("{}{}{saves}", prompt::build(request), local_notes(request, &files));
         log(LogLine::new(
             LogKind::Info,
             format!("Asking {model} on this PC. No web search; loading the model can take a minute…"),

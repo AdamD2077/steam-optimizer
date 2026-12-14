@@ -81,7 +81,10 @@ pub fn show(app: &mut App, ui: &mut Ui, appid: u32) {
 pub(super) fn details(ui: &mut Ui, game: &Game) {
     theme::card(ui, |ui| {
         key_value_grid(ui, "game_details", |ui| {
-            row(ui, "App ID", game.appid.to_string());
+            match &game.heroic {
+                Some(entry) => row(ui, "Store", format!("{} (Heroic) · {}", entry.store.label(), entry.app_name)),
+                None => row(ui, "App ID", game.appid.to_string()),
+            }
             row(ui, "Size on disk", fmt::size(game.size_bytes));
             row(ui, "Install folder", game.install_dir.display().to_string());
             row(
@@ -89,10 +92,13 @@ pub(super) fn details(ui: &mut Ui, game: &Game) {
                 "Proton prefix",
                 match &game.compatdata {
                     Some(path) => path.display().to_string(),
+                    None if game.heroic.is_some() => {
+                        "none of its own (not run yet, a Linux build, or it shares a prefix with other games)".to_owned()
+                    }
                     None => "none (native Linux game, or not run through Proton yet)".to_owned(),
                 },
             );
-            row(ui, "Steam library", game.library.display().to_string());
+            row(ui, if game.on_steam() { "Steam library" } else { "Library folder" }, game.library.display().to_string());
         });
         ui.add_space(6.0);
         ui.horizontal(|ui| {
@@ -108,7 +114,7 @@ pub(super) fn details(ui: &mut Ui, game: &Game) {
         if !game.install_dir.is_dir() {
             ui.colored_label(
                 theme::AMBER,
-                "The install folder is missing. Steam may still be downloading this game.",
+                "The install folder is missing. The game may still be downloading.",
             );
         }
     });

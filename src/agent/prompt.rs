@@ -5,19 +5,32 @@ use std::fmt::Write as _;
 use super::{Request, Task};
 
 pub fn build(request: &Request) -> String {
-    if request.task.web_only() {
+    if request.task.web_only() || request.task.save_check() {
         return super::achieve::prompt(request);
     }
     let mut p = String::new();
     let _ = writeln!(
         p,
-        "You are tuning one Steam game for one specific Linux PC. Work out the best \
+        "You are tuning one {} game for one specific Linux PC. Work out the best \
          settings at five levels between performance and quality, and return them as a \
          single JSON object. You are in a read-only \
          research role: do not create, modify or delete any file. The user reviews your \
-         proposal and their app applies the parts they accept.\n"
+         proposal and their app applies the parts they accept.\n",
+        if request.heroic { "PC" } else { "Steam" }
     );
-    let _ = writeln!(p, "## Game\n{} (Steam appid {})\n", request.game_name, request.appid);
+    if request.heroic {
+        let _ = writeln!(
+            p,
+            "## Game\n{}\n\nThis game is installed and started through Heroic Games Launcher, not \
+             Steam, and has no Steam appid. Write \"launch_options\" in Steam's syntax all the same \
+             (environment variables, wrappers such as gamemoderun, then %command%, then game \
+             arguments): the app stores it in Heroic's own settings for the game. \"proton\" picks \
+             the Proton build Heroic runs the game with.\n",
+            request.game_name
+        );
+    } else {
+        let _ = writeln!(p, "## Game\n{} (Steam appid {})\n", request.game_name, request.appid);
+    }
     p.push_str(GOAL);
     p.push_str(
         "## Proton build\nChoose the Proton build that is best for this specific game, out of every build \
@@ -62,8 +75,10 @@ pub fn build(request: &Request) -> String {
         Some(prefix) => {
             let _ = writeln!(
                 p,
-                "- Proton prefix: {} (Windows user files are under pfx/drive_c/users/steamuser)",
-                prefix.display()
+                "- {} prefix: {} (Windows user files are under {}drive_c/users)",
+                if request.heroic { "Wine or Proton" } else { "Proton" },
+                prefix.display(),
+                if prefix.join("pfx").is_dir() || !request.heroic { "pfx/" } else { "" }
             );
         }
         None => {
@@ -90,7 +105,7 @@ pub fn build(request: &Request) -> String {
     p.push_str(match &request.task {
         Task::Optimize => OPTIMIZE_STEPS,
         Task::Monitor { .. } => MONITOR_STEPS,
-        Task::Guide { .. } | Task::Path { .. } => "",
+        Task::Guide { .. } | Task::Path { .. } | Task::Check { .. } => "",
     });
     p.push_str(
         r#"
@@ -120,6 +135,12 @@ Every level object is complete on its own: the app applies one level, never a mi
 - "summary": one or two sentences on this level's approach.
 - "proton": {"value", "reason"} or null. "value" must be exactly the "name" of one of the Proton builds in the system scan. Use null to keep the current build, or if the game runs natively.
 - "launch_options": {"value", "reason"} or null. "value" is the complete Steam launch options string. If it wraps the game (environment variables, gamemoderun, mangohud, gamescope) it must contain %command%. Only use tools the system scan lists as installed. Use null if no launch options are needed.
+  Decide these four switches for this specific game and put the ones you turn on in "value", saying in "reason" which you chose and why:
+  `gamemoderun` in front of %command% (only if GameMode is installed; on for most games);
+  `PROTON_FSR4_UPGRADE=1` (only with an AMD Radeon RX 9000 card or newer, a GE-Proton, Proton-CachyOS or Proton-EM build, and a game that ships FSR 3.1);
+  `PROTON_ENABLE_WAYLAND=1` (only on a Wayland session with a recent Proton build, and only if reports for this game show no problems with it);
+  `PROTON_ENABLE_HDR=1` (needs PROTON_ENABLE_WAYLAND=1 too; only if the game supports HDR and it is already in the current launch options, because the scan cannot tell whether the display has HDR turned on; otherwise mention it in "warnings" as something the user can switch on).
+  The three PROTON_ variables do nothing for a native game; leave them out there. Keep anything else in the current launch options that still makes sense.
 - "config_edits": changes to text config files that are NOT a choice among the values of a setting listed in "settings": adding a key, a fix for a bug, a new file such as dxvk.conf. Never repeat a setting from "settings" here; its value for this level is given by its "levels". Often this list is empty. One entry per change:
   - "file": absolute path, inside one of the game's folders above.
   - "key": the setting's name, as the user would recognise it.
@@ -218,6 +239,7 @@ mod tests {
             },
             workdir: "/tmp/w".into(),
             anti_cheat: Vec::new(),
+            heroic: false,
             sandbox: crate::sandbox::Env {
                 bwrap: "/usr/bin/bwrap".into(),
                 home: "/home/u".into(),

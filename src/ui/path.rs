@@ -12,7 +12,7 @@ use eframe::egui::{
 
 use super::game_page::{count, icon, one_line};
 use super::{theme, App};
-use crate::agent::{self, AgentError, Answer, CancelToken, Guide, Route, Stop, Task};
+use crate::agent::{self, AgentError, Answer, CancelToken, Check, Guide, Route, Stop, Task};
 use crate::guides::{self, Saved};
 use crate::steam::achievements::{Achievement, Achievements};
 use crate::steam::Game;
@@ -24,6 +24,8 @@ enum Kind {
     /// The guide for the achievement with this id.
     Guide(String),
     Route,
+    /// What the save shows for the achievement with this id.
+    Check(String),
 }
 
 enum Message {
@@ -57,6 +59,8 @@ pub struct State {
     /// one, because the first frame after a change is laid out again.
     reveal: u8,
     error: Option<(u32, Kind, String)>,
+    /// The achievement whose "have" list is unfolded.
+    have_open: Option<String>,
 }
 
 impl State {
@@ -143,11 +147,17 @@ fn start(app: &mut App, game: &Game, kind: Kind, ctx: &egui::Context) {
             .find(|item| item.id == *id)
             .map(|item| Task::Guide { target: guides::brief(item) }),
         (Kind::Route, Some(list)) => Some(Task::Path { achievements: guides::locked(list) }),
+        (Kind::Check(id), Some(list)) => list.items.iter().find(|item| item.id == *id).map(|item| Task::Check {
+            target: guides::brief(item),
+            guide: guides::load(appid).guides.remove(id),
+            // Filled in by the worker: finding the saves reads files.
+            saves: Vec::new(),
+        }),
         (_, None) => None,
     };
     let Some(task) = task else { return };
     let model = app.settings.model_for(backend.label());
-    let request = match guides::request(game, task, model) {
+    let mut request = match guides::request(game, task, model) {
         Ok(request) => request,
         Err(error) => {
             app.path.error = Some((appid, kind, error));
@@ -166,7 +176,10 @@ fn start(app: &mut App, game: &Game, kind: Kind, ctx: &egui::Context) {
             let _ = tx.send(Message::Log(line.text));
             ctx.request_repaint();
         };
-        let result = backend.run(&request, &mut log, &worker_cancel);
+        let result = match guides::prepare(&mut request) {
+            Ok(()) => backend.run(&request, &mut log, &worker_cancel),
+            Err(error) => Err(AgentError::Setup(error)),
+        };
         let _ = tx.send(Message::Done(result));
         ctx.request_repaint();
     });
@@ -208,6 +221,9 @@ pub(super) fn poll(app: &mut App) {
             saved.guides.insert(id.clone(), guide);
         }),
         (Ok(Answer::Route(route)), Kind::Route) => store(app, appid, |saved| saved.route = Some(route)),
+        (Ok(Answer::Check(check)), Kind::Check(id)) => store(app, appid, |saved| {
+            saved.checks.insert(id.clone(), check);
+        }),
         (Ok(_), _) => Some("the answer does not match the question".to_owned()),
         (Err(AgentError::Cancelled), _) => None,
         (Err(error), _) => Some(error.to_string()),
@@ -381,6 +397,130 @@ pub(super) fn guide_panel(app: &mut App, ui: &mut Ui, game: &Game, item: &Achiev
                 }
             });
         });
+    if again {
+        start(app, game, kind, ui.ctx());
+    }
+    ui.add_space(8.0);
+    check_panel(app, ui, game, item);
+}
+
+/// "USER1.DAT · CHECKED 3 MIN AGO"
+fn check_facts(check: &Check, now: u64) -> String {
+    let mut facts = Vec::new();
+    if !check.save.is_empty() {
+        facts.push(check.save.to_uppercase());
+    }
+    let age = now.saturating_sub(check.checked_at);
+    facts.push(match age {
+        0..60 => "CHECKED JUST NOW".to_owned(),
+        _ => format!("CHECKED {} AGO", fmt::span(age).to_uppercase()),
+    });
+    facts.join(" · ")
+}
+
+/// What the player's own save shows for an achievement: what is done and
+/// what is left, or the button that has the AI read the save.
+fn check_panel(app: &mut App, ui: &mut Ui, game: &Game, item: &Achievement) {
+    const WHAT: &str = "The AI reads your save file on this PC and lists what you have and what is left. \
+                        The save is not changed.";
+    let appid = game.appid;
+    let kind = Kind::Check(item.id.clone());
+    let mut again = false;
+    let mut toggle = false;
+    egui::Frame::new()
+        .fill(theme::PANEL)
+        .stroke(Stroke::new(1.0, theme::LINE))
+        .corner_radius(CornerRadius::same(14))
+        .inner_margin(egui::Margin::symmetric(20, 16))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.spacing_mut().item_spacing.y = 8.0;
+            ui.label(RichText::new("MY SAVE").font(theme::mono(12.0)).color(theme::MUTED));
+            let job = app.path.job.as_ref().filter(|job| job.appid == appid && job.kind == kind);
+            if let Some(job) = job {
+                progress(ui, job, "is reading your save");
+                return;
+            }
+            if let Some((_, _, message)) =
+                app.path.error.as_ref().filter(|(failed, what, _)| *failed == appid && *what == kind)
+            {
+                ui.colored_label(theme::RED, message);
+                again = ui.button("Try again").clicked();
+                return;
+            }
+            let can = app.path.job.is_none() && unavailable(app).is_none();
+            let check = app.path.saved.as_ref().and_then(|(_, saved)| saved.checks.get(&item.id));
+            let Some(check) = check else {
+                again = ui
+                    .add_enabled(can, egui::Button::new("Check my save"))
+                    .on_hover_text(WHAT)
+                    .on_disabled_hover_text(unavailable(app).unwrap_or("The AI is busy. Try again when it is done."))
+                    .clicked();
+                return;
+            };
+            if !check.summary.is_empty() {
+                ui.label(RichText::new(&check.summary).font(theme::semibold(15.0)).color(theme::TEXT));
+            }
+            if !check.left.is_empty() {
+                ui.add_space(2.0);
+                ui.label(
+                    RichText::new(format!("LEFT · {}", check.left.len())).font(theme::mono(12.0)).color(theme::AMBER),
+                );
+                for missing in &check.left {
+                    ui.horizontal_top(|ui| {
+                        ui.spacing_mut().item_spacing.x = 12.0;
+                        ui.label(RichText::new("○").font(theme::mono(13.0)).color(theme::AMBER));
+                        ui.vertical(|ui| {
+                            ui.spacing_mut().item_spacing.y = 2.0;
+                            ui.add(
+                                egui::Label::new(
+                                    RichText::new(&missing.name).font(theme::semibold(14.5)).color(theme::TEXT),
+                                )
+                                .wrap(),
+                            );
+                            if !missing.hint.is_empty() {
+                                ui.add(egui::Label::new(RichText::new(&missing.hint).color(theme::MUTED)).wrap());
+                            }
+                        });
+                    });
+                }
+            }
+            if !check.have.is_empty() {
+                ui.add_space(2.0);
+                let open = app.path.have_open.as_deref() == Some(item.id.as_str());
+                let title = format!("{} HAVE · {}", if open { "⏷" } else { "⏵" }, check.have.len());
+                let fold = ui
+                    .add(
+                        egui::Label::new(RichText::new(title).font(theme::mono(12.0)).color(theme::GREEN))
+                            .sense(Sense::click()),
+                    )
+                    .on_hover_cursor(CursorIcon::PointingHand)
+                    .on_hover_text(if open { "Hide the list" } else { "Show the list" });
+                toggle = fold.clicked();
+                if open {
+                    ui.add(egui::Label::new(RichText::new(check.have.join("  ·  ")).color(theme::MUTED)).wrap());
+                }
+            }
+            if !check.note.is_empty() {
+                ui.label(RichText::new(format!("⚠ {}", check.note)).color(theme::AMBER));
+            }
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing.x = 14.0;
+                ui.label(
+                    RichText::new(check_facts(check, crate::savefile::now()))
+                        .font(theme::mono(12.0))
+                        .color(theme::MUTED),
+                )
+                .on_hover_text("Read from your save by the AI; play on and check again to update it");
+                if can && ui.small_button("Check again").on_hover_text(WHAT).clicked() {
+                    again = true;
+                }
+            });
+        });
+    if toggle {
+        let open = app.path.have_open.as_deref() == Some(item.id.as_str());
+        app.path.have_open = (!open).then(|| item.id.clone());
+    }
     if again {
         start(app, game, kind, ui.ctx());
     }

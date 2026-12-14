@@ -4,12 +4,18 @@ mod agent;
 mod backup;
 mod fmt;
 mod guides;
+mod heroic;
+mod heroic_settings;
+mod launcher;
 mod install;
 mod monitor;
 mod net;
+mod overlay;
 mod paths;
+mod pinned;
 mod proton_install;
 mod sandbox;
+mod savefile;
 mod saves;
 mod settings;
 mod steam;
@@ -35,6 +41,7 @@ USAGE:
                                  ask the AI for the order to earn the locked
                                  achievements in, save it and print it
     steam-optimizer --guide <appid> <achievement id>
+    steam-optimizer --check <appid> <achievement id>   what your save shows for it
                                  ask the AI how to earn one achievement
     steam-optimizer --session-report <appid>
                                  print what the AI is told about the newest
@@ -43,7 +50,7 @@ USAGE:
                                  print the game's achievements and play time
     steam-optimizer --log-stats <file.csv>
                                  summarise a MangoHud log as JSON
-    steam-optimizer --screenshot <out.png> [library|pc|settings|setup]
+    steam-optimizer --screenshot <out.png> [library|pc|settings|setup|unlock]
     steam-optimizer --screenshot <out.png> <appid> [optimize|monitor|changes|details]
                                  open the window on that page, save a
                                  picture of it and quit
@@ -68,6 +75,36 @@ fn main() -> ExitCode {
                 ExitCode::from(2)
             }
         },
+        // Started by the app itself: play one achievement pop-up over
+        // everything, then quit.
+        Some("--unlock-overlay") => {
+            let text = |index: usize| args.get(index).map_or("", String::as_str);
+            match overlay::run(text(1), text(2), args.get(3).map(std::path::Path::new)) {
+                Ok(()) => ExitCode::SUCCESS,
+                Err(error) => {
+                    eprintln!("{error}");
+                    ExitCode::FAILURE
+                }
+            }
+        }
+        // Started by the app itself: show pinned achievements over a
+        // running game until the app (given by process id) is gone, or
+        // preview one game's pins for a few seconds.
+        Some("--pin-overlay") => {
+            let number = || args.get(2).and_then(|text| text.parse::<u32>().ok());
+            let result = match args.get(1).map(String::as_str) {
+                Some("preview") => pinned::run(None, number()),
+                Some("for") => pinned::run(number(), None),
+                _ => Err("usage: --pin-overlay for <pid> | preview <appid>".to_owned()),
+            };
+            match result {
+                Ok(()) => ExitCode::SUCCESS,
+                Err(error) => {
+                    eprintln!("{error}");
+                    ExitCode::FAILURE
+                }
+            }
+        }
         Some("--list") => {
             list_games();
             ExitCode::SUCCESS
@@ -82,8 +119,9 @@ fn main() -> ExitCode {
         Some("--analyze") => propose(&args[1..], true),
         Some("--log-stats") => log_stats(args.get(1)),
         Some("--achievements") => achievements(args.get(1)),
-        Some("--path") => achievement_help(&args[1..]),
-        Some("--guide") => achievement_help(&args[1..]),
+        Some("--path") => achievement_help(&args[1..], false),
+        Some("--guide") => achievement_help(&args[1..], false),
+        Some("--check") => achievement_help(&args[1..], true),
         Some("--session-report") => {
             let appid = args.get(1).and_then(|a| a.parse::<u32>().ok());
             let library = steam::scan();
@@ -282,6 +320,7 @@ fn propose(args: &[String], from_session: bool) -> ExitCode {
         paths: steam::GamePaths::for_game(game),
         workdir,
         anti_cheat,
+        heroic: game.heroic.is_some(),
         sandbox,
         fps_target: saved.fps_target_for(appid),
         proton: saved.proton.clone(),
@@ -337,9 +376,9 @@ fn run_gui(start: ui::Start) -> ExitCode {
     }
 }
 
-/// `--path <appid>` or `--guide <appid> <id>`: ask the AI, save the answer
-/// where the window looks for it, and print it.
-fn achievement_help(args: &[String]) -> ExitCode {
+/// `--path <appid>`, `--guide <appid> <id>` or `--check <appid> <id>`: ask
+/// the AI, save the answer where the window looks for it, and print it.
+fn achievement_help(args: &[String], check: bool) -> ExitCode {
     use agent::{Answer, CancelToken, Task};
 
     let library = steam::scan();
@@ -359,6 +398,11 @@ fn achievement_help(args: &[String]) -> ExitCode {
     };
     let task = match args.get(1) {
         Some(wanted) => match list.items.iter().find(|a| a.id.eq_ignore_ascii_case(wanted)) {
+            Some(item) if check => Task::Check {
+                target: guides::brief(item),
+                guide: guides::load(game.appid).guides.remove(&item.id),
+                saves: Vec::new(),
+            },
             Some(item) => Task::Guide { target: guides::brief(item) },
             None => {
                 eprintln!("no achievement with id {wanted}; see --achievements {}", game.appid);
@@ -373,7 +417,11 @@ fn achievement_help(args: &[String]) -> ExitCode {
         return ExitCode::FAILURE;
     };
     let model = settings::load().model_for(backend.label());
-    let request = match guides::request(game, task, model) {
+    let request = guides::request(game, task, model).and_then(|mut request| {
+        guides::prepare(&mut request)?;
+        Ok(request)
+    });
+    let request = match request {
         Ok(request) => request,
         Err(e) => {
             eprintln!("{e}");
@@ -393,6 +441,11 @@ fn achievement_help(args: &[String]) -> ExitCode {
         (Answer::Guide(guide), Task::Guide { target }) => {
             let json = serde_json::to_string_pretty(&guide);
             saved.guides.insert(target.id.clone(), guide);
+            json
+        }
+        (Answer::Check(found), Task::Check { target, .. }) => {
+            let json = serde_json::to_string_pretty(&found);
+            saved.checks.insert(target.id.clone(), found);
             json
         }
         (Answer::Route(route), _) => {

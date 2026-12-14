@@ -287,6 +287,7 @@ mod tests {
             paths: GamePaths::default(),
             workdir: "/tmp/work".into(),
             anti_cheat: Vec::new(),
+            heroic: false,
             sandbox: crate::sandbox::Env {
                 bwrap: "/usr/bin/bwrap".into(),
                 home: "/home/u".into(),

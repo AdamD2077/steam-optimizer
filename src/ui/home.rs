@@ -77,8 +77,8 @@ pub fn show(app: &mut App, ui: &mut Ui) {
     if app.library.games.is_empty() {
         ui.vertical_centered(|ui| {
             ui.add_space(ui.available_height() * 0.3);
-            ui.heading("No installed Steam games found");
-            ui.weak("Install a game in Steam, then press F5.");
+            ui.heading("No installed games found");
+            ui.weak("Install a game in Steam or Heroic, then press F5.");
         });
         return;
     }
@@ -86,7 +86,7 @@ pub fn show(app: &mut App, ui: &mut Ui) {
     keys(app, ui, &shelves);
     let Some(game) = focused(app).cloned() else { return };
     app.home.focus = Some(game.appid);
-    if game.compatdata.is_some() {
+    if game.on_steam() && !game.is_native() {
         app.fetcher.request(Job::ProtonDb(game.appid));
     }
 
@@ -263,7 +263,9 @@ fn hero(app: &mut App, ui: &mut Ui, game: &Game) -> Option<HeroAction> {
                 if let Some(list) = &info.achievements {
                     figure(ui, &format!("{} / {}", list.unlocked(), list.total()), "achievements", soft);
                 }
-                let rating = if game.compatdata.is_none() {
+                let rating = if let Some(entry) = &game.heroic {
+                    Some((entry.store.label().to_owned(), "Heroic"))
+                } else if game.is_native() {
                     Some(("Native".to_owned(), "Linux"))
                 } else {
                     info.tier.clone().flatten().map(|t| (capitalize(&t), "ProtonDB"))
@@ -356,13 +358,12 @@ pub fn big_button(
     let size = egui::vec2(galley.size().x + pad * 2.0, height);
     let (rect, response) = ui.allocate_exact_size(size, Sense::click());
     let response = response.on_hover_cursor(CursorIcon::PointingHand);
-    let fill = if response.is_pointer_button_down_on() {
-        theme::mix(fill, Color32::BLACK, 0.12)
-    } else if response.hovered() || response.has_focus() {
-        theme::mix(fill, Color32::WHITE, 0.10)
-    } else {
-        fill
-    };
+    // Hover brightens and press sinks in, both eased.
+    let ctx = ui.ctx();
+    let hover = ctx.animate_bool_with_time(response.id.with("hover"), response.hovered() || response.has_focus(), 0.12);
+    let press = ctx.animate_bool_with_time(response.id.with("press"), response.is_pointer_button_down_on(), 0.08);
+    let fill = theme::mix(theme::mix(fill, Color32::WHITE, 0.10 * hover), Color32::BLACK, 0.14 * press);
+    let rect = rect.shrink2(rect.size() * 0.02 * press);
     let radius = CornerRadius::same((height / 5.0) as u8);
     ui.painter().rect_filled(rect, radius, fill);
     if response.has_focus() {
@@ -392,7 +393,9 @@ fn shelf_row(app: &mut App, ui: &mut Ui, shelf_no: usize, shelf: &Shelf) -> Opti
                     let game = app.library.games[*game_no].clone();
                     let here = app.home.shelf == shelf_no && app.home.index == index;
                     let focused = here && app.home.focus == Some(game.appid);
-                    let response = capsule(app, ui, &game, shelf.wide, egui::vec2(w, h), focused);
+                    let response = theme::entering(ui, shelf_no * 3 + index, |ui| {
+                        capsule(app, ui, &game, shelf.wide, egui::vec2(w, h), focused)
+                    });
                     if focused && app.home.reveal {
                         response.scroll_to_me(None);
                     }
@@ -446,7 +449,7 @@ fn capsule(app: &mut App, ui: &mut Ui, game: &Game, wide: bool, size: egui::Vec2
         None => library::paint_cover(ui, game, picture, 10),
     }
     // Achievement progress along the bottom edge.
-    let fraction = info.achievements.as_ref().map_or(0.0, |a| a.fraction());
+    let fraction = info.achievements.as_ref().map_or(0.0, |a| a.fraction()) * theme::fill_in(ui);
     let bar = Rect::from_min_max(Pos2::new(picture.left(), picture.bottom() - 5.0), picture.max);
     let low = CornerRadius { nw: 0, ne: 0, sw: 10, se: 10 };
     painter.rect_filled(bar, low, theme::BACKGROUND);

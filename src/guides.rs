@@ -7,7 +7,7 @@ use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
 
-use crate::agent::{Brief, Guide, Request, Route, Task};
+use crate::agent::{Brief, Check, Guide, Request, Route, Task};
 use crate::steam::achievements::{Achievement, Achievements};
 use crate::steam::{Game, GamePaths};
 use crate::{paths, sandbox};
@@ -20,6 +20,9 @@ pub struct Saved {
     pub guides: BTreeMap<String, Guide>,
     #[serde(default)]
     pub route: Option<Route>,
+    /// What the player's save showed, by achievement id.
+    #[serde(default)]
+    pub checks: BTreeMap<String, Check>,
 }
 
 impl Saved {
@@ -109,11 +112,24 @@ pub fn request(game: &Game, task: Task, model: Option<String>) -> Result<Request
         paths: GamePaths::for_game(game),
         workdir,
         anti_cheat: Vec::new(),
+        heroic: game.heroic.is_some(),
         sandbox,
         fps_target: None,
         proton: None,
         model,
     })
+}
+
+/// For a save check: find the game's saves and put readable copies in the
+/// request's scratch folder. Reads files, so call it off the UI thread.
+pub fn prepare(request: &mut Request) -> Result<(), String> {
+    let Task::Check { saves, .. } = &mut request.task else { return Ok(()) };
+    let found = crate::savefile::find(&request.paths);
+    if found.is_empty() {
+        return Err("No save file this app can read was found for this game.".to_owned());
+    }
+    *saves = crate::savefile::export(&found, &request.workdir)?;
+    Ok(())
 }
 
 #[cfg(test)]

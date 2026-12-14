@@ -74,6 +74,16 @@ pub fn elapsed(seconds: u64) -> String {
     format!("{}:{:02}", seconds / 60, seconds % 60)
 }
 
+/// A length of time in its largest unit: "40 s", "3 min", "5 h", "12 days".
+pub fn span(seconds: u64) -> String {
+    match seconds {
+        0..60 => format!("{seconds} s"),
+        60..3_600 => format!("{} min", seconds / 60),
+        3_600..172_800 => format!("{} h", seconds / 3_600),
+        _ => format!("{} days", seconds / 86_400),
+    }
+}
+
 /// "2026-12-08 18:37 UTC".
 pub fn date_time(unix: u64) -> String {
     let (y, m, d, h, min) = civil(unix);

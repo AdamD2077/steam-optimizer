@@ -35,6 +35,26 @@ pub fn is_running() -> bool {
 
 /// Is this game running? Steam sets `SteamAppId` in the environment of
 /// every process of a game it starts, native or Proton.
+/// Every Steam game with a running process of this user, by appid.
+pub fn running_games() -> std::collections::BTreeSet<u32> {
+    use std::os::unix::fs::MetadataExt;
+    let Ok(my_uid) = fs::metadata("/proc/self").map(|m| m.uid()) else {
+        return Default::default();
+    };
+    fs::read_dir("/proc")
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter(|e| e.file_name().to_string_lossy().bytes().all(|b| b.is_ascii_digit()))
+        .filter(|e| e.metadata().map(|m| m.uid()).ok() == Some(my_uid))
+        .filter_map(|e| fs::read(e.path().join("environ")).ok())
+        .filter_map(|env| {
+            let value = env.split(|b| *b == 0).find_map(|var| var.strip_prefix(b"SteamAppId="))?;
+            std::str::from_utf8(value).ok()?.parse::<u32>().ok().filter(|appid| *appid != 0)
+        })
+        .collect()
+}
+
 pub fn is_game_running(appid: u32) -> bool {
     use std::os::unix::fs::MetadataExt;
     let Ok(my_uid) = fs::metadata("/proc/self").map(|m| m.uid()) else {

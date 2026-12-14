@@ -12,7 +12,7 @@ use super::{open_folder, theme, App};
 use crate::agent::Task;
 use crate::backup::{Change, ChangeKind};
 use crate::monitor::{self, LogFile, Stats};
-use crate::steam::config::{self, Setting};
+use crate::steam::config::Setting;
 use crate::steam::launch::{self, Tweak};
 use crate::steam::Game;
 use crate::{fmt, paths};
@@ -126,11 +126,12 @@ impl App {
         if new == old {
             return Ok(());
         }
-        if config::is_running() {
-            // Steam would overwrite the change on exit; let the user choose.
+        if files.is_running() {
+            // The launcher would overwrite the change; let the user choose.
             self.monitor_prompt = Some((appid, change));
             return Ok(());
         }
+        files.prepare()?;
         let setting = Setting::LaunchOptions((!new.is_empty()).then(|| new.clone()));
         store
             .apply_steam(
@@ -247,6 +248,26 @@ impl App {
 
 /// The Monitor panel of the Optimize page: the newest recorded session at
 /// a glance, the AI's finding, and the switch that records every session.
+/// Heroic's Flatpak runs games in its own sandbox: MangoHud would have to
+/// be installed inside it, and it cannot write into this app's log folder.
+fn can_record(game: &Game) -> bool {
+    !game.heroic.as_ref().is_some_and(|entry| entry.flatpak)
+}
+
+fn no_recording(ui: &mut Ui) {
+    ui.label(RichText::new("Recording is not available for Heroic's Flatpak yet.").color(theme::MUTED))
+        .on_hover_text("MangoHud would have to run inside the Flatpak's sandbox.");
+}
+
+/// "Steam" or "Heroic", for messages.
+fn launcher_name(game: &Game) -> &'static str {
+    if game.on_steam() {
+        "Steam"
+    } else {
+        "Heroic"
+    }
+}
+
 pub fn panel(app: &mut App, ui: &mut Ui, game: &Game, finding: Option<&str>, running: bool) {
     if app.monitor.as_ref().is_none_or(|view| view.appid != game.appid) {
         app.reload_monitor(game.appid);
@@ -329,33 +350,37 @@ pub fn panel(app: &mut App, ui: &mut Ui, game: &Game, finding: Option<&str>, run
                 ui.colored_label(theme::RED, error);
             }
             Ok(options) => {
-                let mut on = monitor::is_enabled(options.as_deref().unwrap_or_default());
-                let switch = ui
-                    .add_enabled_ui(!busy, |ui| theme::toggle(ui, &mut on, "Record sessions"))
-                    .inner
-                    .on_hover_text(
-                        "MangoHud logs every frame while you play. This adds a prefix to the \
-                         game's Steam launch options and keeps the options you already have.",
-                    );
-                if switch.changed() {
-                    action = Some(Action::Set(Launch::Recording(on)));
+                if can_record(game) {
+                    let mut on = monitor::is_enabled(options.as_deref().unwrap_or_default());
+                    let switch = ui
+                        .add_enabled_ui(!busy, |ui| theme::toggle(ui, &mut on, "Record sessions"))
+                        .inner
+                        .on_hover_text(
+                            "MangoHud logs every frame while you play. This adds a prefix to the \
+                             game's launch options and keeps the options you already have.",
+                        );
+                    if switch.changed() {
+                        action = Some(Action::Set(Launch::Recording(on)));
+                    }
+                    let mut auto = !app.settings.manual_analysis;
+                    let analysis = theme::toggle(ui, &mut auto, "AI analysis after each session")
+                        .on_hover_text(
+                            "When a recorded session of a minute or more ends, the AI reads it and \
+                             proposes fixes. Nothing is applied until you review them and press Apply.",
+                        );
+                    if analysis.changed() {
+                        action = Some(Action::AutoAnalyze(auto));
+                    }
+                } else {
+                    no_recording(ui);
                 }
-                let mut auto = !app.settings.manual_analysis;
-                let analysis = theme::toggle(ui, &mut auto, "AI analysis after each session")
-                    .on_hover_text(
-                        "When a recorded session of a minute or more ends, the AI reads it and \
-                         proposes fixes. Nothing is applied until you review them and press Apply.",
-                    );
-                if analysis.changed() {
-                    action = Some(Action::AutoAnalyze(auto));
-                }
-                // Switches for how Steam starts the game.
+                // Switches for how the launcher starts the game.
                 let current = options.as_deref().unwrap_or_default();
                 let gamemode = app.scan.as_ref().is_some_and(|scan| scan.tools.gamemode.installed);
                 ui.add_space(2.0);
                 ui.label(RichText::new("LAUNCH").font(theme::mono(12.0)).color(theme::MUTED));
                 for tweak in Tweak::ALL {
-                    if (tweak.needs_proton() && game.compatdata.is_none()) || (tweak == Tweak::GameMode && !gamemode) {
+                    if (tweak.needs_proton() && game.is_native()) || (tweak == Tweak::GameMode && !gamemode) {
                         continue;
                     }
                     let mut on = launch::is_on(current, tweak);
@@ -384,12 +409,16 @@ pub fn panel(app: &mut App, ui: &mut Ui, game: &Game, finding: Option<&str>, run
         }
         if let Some((_, on)) = app.monitor_prompt.filter(|(appid, _)| *appid == game.appid && !busy) {
             theme::notice(ui, theme::AMBER, |ui| {
-                ui.label(RichText::new("Steam is running").strong());
-                ui.label("This can only be changed while Steam is closed.")
-                    .on_hover_text("Steam saves launch options when it exits.");
+                let name = launcher_name(game);
+                ui.label(RichText::new(format!("{name} is running")).strong());
+                ui.label(format!("This can only be changed while {name} is closed."))
+                    .on_hover_text(format!(
+                        "{name} keeps launch options in memory and writes them out again. \
+                         Closing it stops any download it is doing."
+                    ));
                 ui.horizontal_wrapped(|ui| {
-                    let label = "Close Steam and save";
-                    if ui.add(theme::primary(label)).clicked() {
+                    let label = format!("Close {name} and save");
+                    if ui.add(theme::primary(&label)).clicked() {
                         action = Some(Action::CloseSteamAndSet(on));
                     }
                     if ui.button("Cancel").clicked() {
@@ -512,6 +541,11 @@ fn frame_time_graph(ui: &mut Ui, stats: &Stats, before: Option<&Stats>) {
 /// Every recorded session: three steps, from switching recording on to
 /// analyzing a session.
 pub fn show(app: &mut App, ui: &mut Ui, game: &Game) {
+    if !can_record(game) {
+        theme::card(ui, no_recording);
+        return;
+    }
+    let name = launcher_name(game);
     let mangohud = app.scan.as_ref().is_some_and(|scan| scan.tools.mangohud.installed);
     if app.scan.is_some() && !mangohud {
         theme::notice(ui, theme::AMBER, |ui| {
@@ -552,7 +586,7 @@ pub fn show(app: &mut App, ui: &mut Ui, game: &Game) {
                         .as_ref()
                         .ok()
                         .and_then(|dir| monitor::enable(options, dir).ok());
-                    if let Some(line) = line {
+                    if let Some(line) = line.filter(|_| game.on_steam()) {
                         egui::CollapsingHeader::new(RichText::new("Or set it in Steam yourself").small())
                             .id_salt("monitor_manual")
                             .show(ui, |ui| manual_steps(ui, &line, view.dir.as_ref().ok()));
@@ -562,10 +596,10 @@ pub fn show(app: &mut App, ui: &mut Ui, game: &Game) {
         }
         if let Some((_, on)) = app.monitor_prompt.filter(|(appid, _)| *appid == game.appid && !busy) {
             theme::notice(ui, theme::AMBER, |ui| {
-                ui.label(RichText::new("Steam must be closed to save this").strong());
+                ui.label(RichText::new(format!("{name} must be closed to save this")).strong());
                 ui.horizontal(|ui| {
-                    let label = "Close Steam and save";
-                    if ui.add(theme::primary(label)).clicked() {
+                    let label = format!("Close {name} and save");
+                    if ui.add(theme::primary(&label)).clicked() {
                         action = Some(Action::CloseSteamAndSet(on));
                     }
                     if ui.button("Cancel").clicked() {

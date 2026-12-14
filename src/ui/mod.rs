@@ -12,6 +12,7 @@ mod path;
 mod settings_page;
 mod setup;
 mod theme;
+mod unlock;
 
 use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
@@ -158,6 +159,19 @@ pub struct App {
     sessions_rx: Option<Receiver<SessionNote>>,
     /// Dropped to stop the thread that watches for new sessions.
     sessions_alive: Arc<()>,
+    /// Newly earned achievements from the stats watcher, and the pop-ups
+    /// waiting to be shown.
+    unlock_rx: Option<Receiver<unlock::Change>>,
+    unlocks: std::collections::VecDeque<unlock::Unlock>,
+    /// Previews playing over the screen; one that fails comes back to
+    /// the window.
+    unlock_tries: Vec<(Receiver<bool>, unlock::Unlock)>,
+    /// The process that shows pinned achievements over a running game.
+    pin_overlay: Option<std::process::Child>,
+    /// The page drawn last frame, to see a change of page.
+    last_page: Option<(Page, game::GameTab)>,
+    /// `--screenshot <file> unlock`: show a sample pop-up.
+    sample_unlock: bool,
     /// The game last asked to start, when, and how that went.
     launch: Option<(u32, Result<Instant, String>)>,
     focus_top_search: bool,
@@ -216,6 +230,8 @@ pub struct App {
     monitor_error: Option<String>,
     steam_closed_by_app: bool,
     steam_error: Option<String>,
+    /// "Steam" or "Heroic": the launcher last asked to close.
+    launcher_name: &'static str,
 
     /// A tool install in progress.
     installing: Option<(Package, Receiver<Result<(), String>>)>,
@@ -286,6 +302,17 @@ impl App {
             },
             sessions_rx: None,
             sessions_alive: Arc::new(()),
+            unlock_rx: None,
+            unlocks: std::collections::VecDeque::new(),
+            unlock_tries: Vec::new(),
+            last_page: None,
+            // Not for a picture of the window: nothing should outlive it.
+            pin_overlay: start
+                .screenshot
+                .is_none()
+                .then(|| spawn_pin_overlay(&["for", &std::process::id().to_string()]))
+                .flatten(),
+            sample_unlock: start.page.as_deref() == Some("unlock"),
             launch: None,
             focus_top_search: false,
             reload_info: false,
@@ -328,6 +355,7 @@ impl App {
             monitor_error: None,
             steam_closed_by_app: false,
             steam_error: None,
+            launcher_name: "Steam",
             installing: None,
             install_result: None,
             proton_jobs: Vec::new(),
@@ -372,9 +400,10 @@ impl App {
                 let local = account.as_ref().and_then(|a| steam::config::read(&a.localconfig).ok());
                 (account.map(|a| a.id), local)
             });
-            let (minutes, played) = local
-                .as_ref()
-                .map_or((0, 0), |doc| steam::config::play_stats(doc, game.appid));
+            let (minutes, played) = match &game.heroic {
+                Some(entry) => (entry.minutes, 0),
+                None => local.as_ref().map_or((0, 0), |doc| steam::config::play_stats(doc, game.appid)),
+            };
             let artwork = steam::find_artwork(&game.steam_root, game.appid);
             let picture = artwork
                 .header
@@ -399,9 +428,22 @@ impl App {
             );
         }
 
+        let watched = self
+            .library
+            .games
+            .iter()
+            .map(|game| unlock::Watched {
+                appid: game.appid,
+                name: game.name.clone(),
+                steam_root: game.steam_root.clone(),
+                account: roots.get(&game.steam_root).and_then(|(account, _)| account.clone()),
+            })
+            .collect();
+
         // Recorded sessions can be large files: summarise them off the UI thread.
         let appids: Vec<u32> = self.library.games.iter().map(|g| g.appid).collect();
         let (tx, rx) = mpsc::channel();
+        let unlock_ctx = ctx.clone();
         let ctx = ctx.clone();
         // A new watcher replaces the old one, which sees this and stops.
         self.sessions_alive = Arc::new(());
@@ -443,6 +485,8 @@ impl App {
             }
         });
         self.sessions_rx = Some(rx);
+        // The same lifetime as the session watcher: a reload replaces both.
+        self.unlock_rx = Some(unlock::watch(watched, Arc::downgrade(&self.sessions_alive), unlock_ctx));
     }
 
     /// Take in what the background workers have finished.
@@ -475,6 +519,11 @@ impl App {
                 }
             }
         }
+        let changes: Vec<unlock::Change> =
+            self.unlock_rx.as_ref().map(|rx| rx.try_iter().collect()).unwrap_or_default();
+        for change in changes {
+            unlock::take(self, change);
+        }
         let notes: Vec<SessionNote> =
             self.sessions_rx.as_ref().map(|rx| rx.try_iter().collect()).unwrap_or_default();
         for note in notes {
@@ -493,23 +542,24 @@ impl App {
         match self.running {
             Some((id, at, running)) if id == appid && at.elapsed() < Duration::from_secs(2) => running,
             _ => {
-                let running = steam::config::is_game_running(appid);
+                let running = self.library.games.iter().find(|g| g.appid == appid).is_some_and(steam::Game::is_running);
                 self.running = Some((appid, Instant::now(), running));
                 running
             }
         }
     }
 
-    /// Ask Steam to start a game.
+    /// Ask Steam, or Heroic, to start a game.
     fn play(&mut self, appid: u32) {
-        let root = self
-            .library
-            .games
-            .iter()
-            .find(|g| g.appid == appid)
-            .and_then(|g| self.library.roots.iter().find(|r| r.path == g.steam_root));
-        let Some(root) = root else { return };
-        let result = steam::config::launch_game(root, appid)
+        let Some(game) = self.library.games.iter().find(|g| g.appid == appid) else { return };
+        let result = match &game.heroic {
+            Some(entry) => crate::heroic::launch(entry),
+            None => {
+                let Some(root) = self.library.roots.iter().find(|r| r.path == game.steam_root) else { return };
+                steam::config::launch_game(root, appid)
+            }
+        };
+        let result = result
             .map(|()| Instant::now())
             .map_err(|e| e.to_string());
         self.launch = Some((appid, result));
@@ -740,7 +790,7 @@ impl App {
         ctx.request_repaint();
         if shot.saved.load(Ordering::Relaxed) {
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
-        } else if !shot.requested && shot.opened.elapsed() > Duration::from_millis(4000) {
+        } else if !shot.requested && shot.opened.elapsed() > shot_delay() {
             shot.requested = true;
             let (path, saved) = (shot.path.clone(), Arc::clone(&shot.saved));
             ctx.request_screenshot(move |image| {
@@ -851,6 +901,10 @@ impl App {
             );
             ui.add_space(16.0);
             let on_tools = matches!(self.page, Page::Tools(_));
+            // The white pill behind the chosen page slides between them.
+            let slot = ui.painter().add(egui::Shape::Noop);
+            let chosen_id = egui::Id::unique("nav-chosen");
+            ui.ctx().data_mut(|data| data.remove::<egui::Rect>(chosen_id));
             if pill(ui, "Home", self.page == Page::Home).on_hover_text("Ctrl+1").clicked() {
                 self.page = Page::Home;
             }
@@ -876,6 +930,13 @@ impl App {
             }
             if pill(ui, "Settings", self.page == Page::Settings).on_hover_text("Ctrl+4").clicked() {
                 self.page = Page::Settings;
+            }
+            if let Some(chosen) = ui.ctx().data(|data| data.get_temp::<egui::Rect>(chosen_id)) {
+                let ctx = ui.ctx();
+                let left = ctx.animate_value_with_time(chosen_id.with("left"), chosen.left(), 0.20);
+                let right = ctx.animate_value_with_time(chosen_id.with("right"), chosen.right(), 0.20);
+                let rect = egui::Rect::from_x_y_ranges(left..=right, chosen.y_range());
+                ui.painter().set(slot, egui::Shape::rect_filled(rect, egui::CornerRadius::same(20), theme::TEXT));
             }
 
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -1020,10 +1081,12 @@ fn pill(ui: &mut egui::Ui, text: &str, selected: bool) -> egui::Response {
     let (rect, response) = ui.allocate_exact_size(size, egui::Sense::click());
     let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
     let radius = egui::CornerRadius::same(20);
+    let hover = ui.ctx().animate_bool_with_time(response.id, response.hovered() || response.has_focus(), 0.12);
     if selected {
-        ui.painter().rect_filled(rect, radius, theme::TEXT);
-    } else if response.hovered() || response.has_focus() {
-        ui.painter().rect_filled(rect, radius, egui::Color32::from_white_alpha(22));
+        // The bar paints the pill itself, so it can slide.
+        ui.ctx().data_mut(|data| data.insert_temp(egui::Id::unique("nav-chosen"), rect));
+    } else if hover > 0.0 {
+        ui.painter().rect_filled(rect, radius, egui::Color32::from_white_alpha((22.0 * hover) as u8));
     }
     ui.painter().galley(rect.center() - galley.size() / 2.0, galley, color);
     response
@@ -1049,6 +1112,11 @@ impl eframe::App for App {
         if std::mem::take(&mut self.reload_info) {
             self.load_info(ui.ctx());
         }
+        if self.sample_unlock && !self.info.is_empty() {
+            self.sample_unlock = false;
+            self.unlocks.extend(unlock::Unlock::sample(self));
+        }
+        unlock::show(self, ui.ctx());
 
         // The top of Home takes the focused game's colour.
         let bar_fill = match self.page {
@@ -1071,13 +1139,25 @@ impl eframe::App for App {
                 .inner_margin(egui::Margin { left: 48, right: 24, top: 8, bottom: 0 }),
             _ => egui::Frame::new().fill(theme::BACKGROUND).inner_margin(egui::Margin::symmetric(24, 8)),
         };
-        egui::CentralPanel::default().frame(frame).show(ui, |ui| match self.page {
-            Page::Home => home::show(self, ui),
-            Page::Library => library::show(self, ui),
-            Page::Game(appid) => game_page::show(self, ui, appid),
-            Page::Tools(appid) => game::show(self, ui, appid),
-            Page::MyPc => my_pc::show(self, ui),
-            Page::Settings => settings_page::show(self, ui),
+        // A game's tabs count as pages of their own.
+        let view = (self.page, self.game_tab.1);
+        if self.last_page != Some(view) {
+            self.last_page = Some(view);
+            theme::restart_enter(ui.ctx());
+        }
+        egui::CentralPanel::default().frame(frame).show(ui, |ui| {
+            // A new page fades in and settles upward.
+            let arrived = theme::enter(ui, 0);
+            ui.multiply_opacity(arrived);
+            ui.add_space((1.0 - arrived) * 14.0);
+            match self.page {
+                Page::Home => home::show(self, ui),
+                Page::Library => library::show(self, ui),
+                Page::Game(appid) => game_page::show(self, ui, appid),
+                Page::Tools(appid) => game::show(self, ui, appid),
+                Page::MyPc => my_pc::show(self, ui),
+                Page::Settings => settings_page::show(self, ui),
+            }
         });
     }
 
@@ -1086,7 +1166,31 @@ impl eframe::App for App {
         if let Some(session) = &self.session {
             session.cancel();
         }
+        if let Some(mut overlay) = self.pin_overlay.take() {
+            let _ = overlay.kill();
+            let _ = overlay.wait();
+        }
     }
+}
+
+/// How long a `--screenshot` waits for the page to load. A test can
+/// shorten it to catch an animation part-way.
+fn shot_delay() -> Duration {
+    let wanted = std::env::var("STEAM_OPTIMIZER_SHOT_MS").ok().and_then(|text| text.parse().ok());
+    Duration::from_millis(wanted.unwrap_or(4000))
+}
+
+/// Start this program again as the pinned-achievements overlay.
+fn spawn_pin_overlay(args: &[&str]) -> Option<std::process::Child> {
+    use std::process::{Command, Stdio};
+    Command::new(std::env::current_exe().ok()?)
+        .arg("--pin-overlay")
+        .args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .ok()
 }
 
 /// Read the OpenGL renderer and version strings from the window's context.

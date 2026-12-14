@@ -224,6 +224,57 @@ pub fn old_new(ui: &mut Ui, old: &str, new: &str) {
 }
 
 /// An on/off switch with its label. Space or Enter flips it when focused.
+fn enter_id() -> egui::Id {
+    egui::Id::unique("page-enter")
+}
+
+/// A new page or step is showing: what is on it comes in again.
+pub fn restart_enter(ctx: &egui::Context) {
+    let now = ctx.input(|i| i.time);
+    ctx.data_mut(|data| data.insert_temp(enter_id(), now));
+}
+
+/// Ease out: fast, then settling.
+pub fn ease(t: f32) -> f32 {
+    1.0 - (1.0 - t.clamp(0.0, 1.0)).powi(3)
+}
+
+/// 0 to 1 over `duration` seconds, starting `delay` seconds after the
+/// page came up. Keeps the window repainting until it is done.
+fn since_enter(ui: &Ui, delay: f64, duration: f64) -> f32 {
+    let start = ui.ctx().data(|data| data.get_temp::<f64>(enter_id())).unwrap_or(f64::NEG_INFINITY);
+    let t = ((ui.ctx().input(|i| i.time) - start - delay) / duration).clamp(0.0, 1.0);
+    if t < 1.0 {
+        ui.ctx().request_repaint();
+    }
+    ease(t as f32)
+}
+
+/// How far the `index`th thing on a page has come in: each one starts a
+/// moment after the one before. Use it as opacity.
+pub fn enter(ui: &Ui, index: usize) -> f32 {
+    since_enter(ui, index.min(20) as f64 * 0.028, 0.30)
+}
+
+/// How far a bar or ring has filled since the page came up; multiply
+/// its value by this.
+pub fn fill_in(ui: &Ui) -> f32 {
+    since_enter(ui, 0.12, 0.75)
+}
+
+/// Run `add` faded in as the `index`th thing on the page.
+pub fn entering<R>(ui: &mut Ui, index: usize, add: impl FnOnce(&mut Ui) -> R) -> R {
+    let t = enter(ui, index);
+    if t >= 1.0 {
+        return add(ui);
+    }
+    ui.scope(|ui| {
+        ui.multiply_opacity(t);
+        add(ui)
+    })
+    .inner
+}
+
 pub fn toggle(ui: &mut Ui, on: &mut bool, label: &str) -> egui::Response {
     let color = if ui.is_enabled() { TEXT } else { MUTED };
     let galley = ui.painter().layout_no_wrap(label.to_owned(), body(14.5), color);

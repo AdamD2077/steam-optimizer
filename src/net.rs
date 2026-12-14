@@ -151,23 +151,11 @@ fn run(job: &Job, cache: Option<&Path>) -> Option<Done> {
             let body = cached_or_fetch(file.as_deref(), ANTICHEAT_URL, MAX_LIST);
             Some(Done::AntiCheat(*appid, body.and_then(|b| parse_anticheat(&b, *appid))))
         }
-        Job::Icon { appid, name } => {
-            if !safe_name(name) {
-                return None;
-            }
-            let path = cache?.join(format!("icons/{appid}/{name}"));
-            if !path.is_file() {
-                let bytes = fetch(&format!("{ICON_URL}{appid}/{name}"), MAX_IMAGE)?;
-                // Only keep what really is a picture.
-                image::guess_format(&bytes).ok()?;
-                write_atomic(&path, &bytes)?;
-            }
-            Some(Done::Icon {
-                appid: *appid,
-                name: name.clone(),
-                path,
-            })
-        }
+        Job::Icon { appid, name } => Some(Done::Icon {
+            appid: *appid,
+            name: name.clone(),
+            path: icon(cache?, *appid, name)?,
+        }),
         Job::Tint { appid, image } => {
             let bytes = fs::read(image).ok()?;
             let picture = image::load_from_memory(&bytes).ok()?.thumbnail(48, 48).to_rgb8();
@@ -177,6 +165,26 @@ fn run(job: &Job, cache: Option<&Path>) -> Option<Done> {
             })
         }
     }
+}
+
+/// An achievement's picture in the cache, downloaded if it is not there.
+fn icon(cache: &Path, appid: u32, name: &str) -> Option<PathBuf> {
+    if !safe_name(name) {
+        return None;
+    }
+    let path = cache.join(format!("icons/{appid}/{name}"));
+    if !path.is_file() {
+        let bytes = fetch(&format!("{ICON_URL}{appid}/{name}"), MAX_IMAGE)?;
+        // Only keep what really is a picture.
+        image::guess_format(&bytes).ok()?;
+        write_atomic(&path, &bytes)?;
+    }
+    Some(path)
+}
+
+/// The same, from a thread that may wait for the download.
+pub fn icon_file(appid: u32, name: &str) -> Option<PathBuf> {
+    icon(&paths::data_dir()?.join("cache"), appid, name)
 }
 
 fn safe_name(name: &str) -> bool {

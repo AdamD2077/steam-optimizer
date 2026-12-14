@@ -17,7 +17,8 @@ use crate::agent::{
     Source, Task, LEVELS,
 };
 use crate::backup::{self, BackupError, Change, ChangeKind, DiffKind, DiffLine};
-use crate::steam::config::{self, Account, Files, Setting};
+use crate::launcher::{Files, Launcher};
+use crate::steam::config::{self, Account, Setting};
 use crate::steam::{anticheat, Game, GamePaths, ProtonBuild};
 use crate::{fmt, monitor, paths, sandbox, settings, sysinfo};
 
@@ -65,6 +66,8 @@ struct Review {
     account: Option<String>,
     /// Ask what to do about Steam running.
     steam_prompt: bool,
+    /// "Steam" or "Heroic": where this game's launch options are kept.
+    launcher: &'static str,
     /// Why the last Apply did nothing, if it did nothing.
     apply_blocked: Option<String>,
     /// How many of the proposal's edits are the level's own. The ones after
@@ -260,6 +263,7 @@ impl Review {
             accounts: Vec::new(),
             account: None,
             steam_prompt: false,
+            launcher: steam.files.as_ref().map_or("Steam", Files::launcher),
             apply_blocked: None,
             extras: 0,
             menu: Vec::new(),
@@ -297,7 +301,7 @@ impl Review {
             None => (None, None, Some("No Steam account with saved settings was found.".to_owned())),
             Some(files) => match files.current(appid) {
                 Ok((launch, proton)) => (launch, proton, None),
-                Err(e) => (None, None, Some(e.to_string())),
+                Err(e) => (None, None, Some(e)),
             },
         };
 
@@ -309,7 +313,7 @@ impl Review {
             let internal = build.and_then(|b| b.internal_name.clone());
             let problem = read_problem.clone().or_else(|| match (build, &internal) {
                 (None, _) => Some("This Proton build is not installed, so it cannot be selected.".to_owned()),
-                (Some(_), None) => Some("Steam's internal name for this build is not known; set it in Steam yourself.".to_owned()),
+                (Some(_), None) => Some("The launcher's name for this build is not known; set it there yourself.".to_owned()),
                 _ => None,
             });
             item.update(current_proton, internal.map(|name| Setting::Proton(Some(name))), problem);
@@ -325,6 +329,9 @@ impl Review {
                 Ok(dir) if logging => monitor::enable(&value, &dir).unwrap_or(value),
                 _ => value,
             };
+            // Heroic stores the line as separate fields; compare it the way
+            // it will read back.
+            let value = steam.files.as_ref().map_or_else(|| value.clone(), |files| files.normalize(&value));
             item.update(current_launch, Some(Setting::LaunchOptions(Some(value))), problem);
         }
     }
@@ -452,7 +459,26 @@ impl App {
     /// Steam's config files for the chosen account, and the installed
     /// Proton builds.
     pub(super) fn steam_context(&self, appid: u32) -> SteamContext {
-        let root = self.find_game(appid).map(|g| g.steam_root);
+        let game = self.find_game(appid);
+        let proton = self.scan.as_ref().map(|s| s.proton.clone()).unwrap_or_default();
+        if let Some(game) = game.as_ref().filter(|game| game.heroic.is_some()) {
+            // Heroic knows a build by "Proton - <folder>"; builds it cannot
+            // be pointed at are left out.
+            let usable = proton
+                .iter()
+                .filter_map(|build| {
+                    let name = crate::heroic_settings::build_name(build)?;
+                    Some(ProtonBuild { internal_name: Some(name), ..build.clone() })
+                })
+                .collect();
+            return SteamContext {
+                files: crate::heroic_settings::Files::for_game(game, &proton).map(Files::Heroic),
+                account: None,
+                accounts: Vec::new(),
+                proton: usable,
+            };
+        }
+        let root = game.map(|g| g.steam_root);
         let accounts = root.as_deref().map(config::accounts).unwrap_or_default();
         let account = self
             .account_choice
@@ -460,10 +486,13 @@ impl App {
             .and_then(|id| accounts.iter().find(|a| a.id == *id))
             .or_else(|| accounts.first());
         SteamContext {
-            files: root.as_deref().zip(account).map(|(root, account)| Files::new(root, account)),
+            files: root
+                .as_deref()
+                .zip(account)
+                .map(|(root, account)| Files::Steam(config::Files::new(root, account))),
             account: account.map(|a| a.id.clone()),
             accounts,
-            proton: self.scan.as_ref().map(|s| s.proton.clone()).unwrap_or_default(),
+            proton,
         }
     }
 
@@ -510,6 +539,7 @@ impl App {
             paths,
             workdir,
             anti_cheat,
+            heroic: game.heroic.is_some(),
             sandbox,
             fps_target: self.settings.fps_target_for(game.appid),
             // Only a build that is still installed is passed on.
@@ -752,6 +782,8 @@ impl App {
     }
 
     fn apply_selected(&mut self, appid: u32) {
+        let running = self.find_game(appid).is_some_and(|game| game.is_running());
+        let launcher_running = self.steam_context(appid).files.is_some_and(|files| files.is_running());
         let roots = self.roots_for(appid);
         let roots: Vec<&Path> = roots.iter().map(PathBuf::as_path).collect();
         let (Some(store), Some(session)) = (&self.store, &mut self.session) else {
@@ -760,7 +792,7 @@ impl App {
         let State::Review(review) = &mut session.state else { return };
         // A running game holds its settings in memory and writes them back
         // when it exits, which would silently undo the edits.
-        review.apply_blocked = config::is_game_running(appid).then(|| {
+        review.apply_blocked = running.then(|| {
             "The game is running. Quit it first, then click Apply again: a running game \
              overwrites its settings when it exits."
                 .to_owned()
@@ -780,7 +812,7 @@ impl App {
             item.ticked = false;
         }
         let steam_wanted = review.selected_steam() > 0;
-        if steam_wanted && config::is_running() {
+        if steam_wanted && launcher_running {
             // Steam would overwrite these on exit; ask what to do.
             review.steam_prompt = true;
         }
@@ -812,6 +844,11 @@ impl App {
             let new_value = match &setting {
                 Setting::LaunchOptions(v) | Setting::Proton(v) => v.clone().unwrap_or_default(),
             };
+            if let Err(e) = files.prepare() {
+                item.status = Status::Failed(e);
+                item.ticked = false;
+                continue;
+            }
             let result = store.apply_steam(
                 appid,
                 kind,
@@ -819,7 +856,7 @@ impl App {
                 item.current.clone(),
                 new_value,
                 now,
-                || files.apply(appid, &setting).map_err(|e| e.to_string()),
+                || files.apply(appid, &setting),
             );
             item.status = match result {
                 Ok(_) => Status::Applied,
@@ -834,25 +871,13 @@ impl App {
         if self.steam_closing.is_some() {
             return;
         }
-        let Some(root) = self
-            .find_game(appid)
-            .and_then(|g| self.library.roots.iter().find(|r| r.path == g.steam_root).cloned())
-        else {
-            return;
-        };
+        let Some(launcher) = self.launcher(appid) else { return };
         self.steam_error = None;
+        self.launcher_name = launcher.name();
         let (tx, rx) = mpsc::channel();
         let ctx = ctx.clone();
         std::thread::spawn(move || {
-            let result = config::request_shutdown(&root)
-                .map_err(|e| format!("Could not ask Steam to close: {e}"))
-                .and_then(|()| {
-                    if config::wait_until_closed(STEAM_CLOSE_TIMEOUT) {
-                        Ok(())
-                    } else {
-                        Err("Steam did not close in time. Close it yourself, then click Apply again.".to_owned())
-                    }
-                });
+            let result = launcher.close(STEAM_CLOSE_TIMEOUT);
             let _ = tx.send(result);
             ctx.request_repaint();
         });
@@ -865,7 +890,7 @@ impl App {
         let result = match rx.try_recv() {
             Ok(result) => result,
             Err(TryRecvError::Empty) => return,
-            Err(TryRecvError::Disconnected) => Err("Closing Steam stopped unexpectedly.".to_owned()),
+            Err(TryRecvError::Disconnected) => Err(format!("Closing {} stopped unexpectedly.", self.launcher_name)),
         };
         self.steam_closing = None;
         match result {
@@ -883,14 +908,20 @@ impl App {
     }
 
     fn start_steam(&mut self, appid: u32) {
-        let root = self
-            .find_game(appid)
-            .and_then(|g| self.library.roots.iter().find(|r| r.path == g.steam_root).cloned());
-        if let Some(root) = root {
-            match config::start(&root) {
+        if let Some(launcher) = self.launcher(appid) {
+            match launcher.start() {
                 Ok(()) => self.steam_closed_by_app = false,
-                Err(e) => self.steam_error = Some(format!("Could not start Steam: {e}")),
+                Err(e) => self.steam_error = Some(format!("Could not start {}: {e}", launcher.name())),
             }
+        }
+    }
+
+    /// The program that runs this game: Steam, or Heroic.
+    fn launcher(&self, appid: u32) -> Option<Launcher> {
+        let game = self.find_game(appid)?;
+        match &game.heroic {
+            Some(entry) => Some(Launcher::Heroic { flatpak: entry.flatpak }),
+            None => self.library.roots.iter().find(|r| r.path == game.steam_root).cloned().map(Launcher::Steam),
         }
     }
 
@@ -901,8 +932,11 @@ impl App {
         let Some(change) = self.changes.iter().find(|c| c.id == id) else {
             return;
         };
+        let heroic = self
+            .find_game(appid)
+            .and_then(|game| crate::heroic_settings::Files::for_game(&game, &[]));
         let now = paths::now();
-        if config::is_game_running(appid) {
+        if self.find_game(appid).is_some_and(|game| game.is_running()) {
             let message = "The game is running. Quit it first, then undo.".to_owned();
             self.undo_errors.insert(id, (message, false));
             return;
@@ -912,7 +946,15 @@ impl App {
             ChangeKind::File => store.undo(id, &roots, now),
             ChangeKind::LaunchOptions | ChangeKind::Proton => store.undo_steam(id, now, |change| {
                 // Put the previous value back in the file it came from.
-                let files = Files {
+                if let Some(files) = &heroic {
+                    return match (change.kind, &change.backup) {
+                        // The build is more than a name: take it from the backup.
+                        (ChangeKind::Proton, Some(backup)) => files.restore_build(backup),
+                        (ChangeKind::Proton, None) => Err("The backup of Heroic's settings is missing.".to_owned()),
+                        _ => files.apply(&Setting::LaunchOptions(change.old_value.clone())),
+                    };
+                }
+                let files = config::Files {
                     localconfig: change.file.clone(),
                     config: change.file.clone(),
                 };
@@ -1339,11 +1381,11 @@ pub(super) fn step_level(app: &mut App, appid: u32, step: i32) {
 
 /// The hardware line, the title, and the Apply button.
 fn page_header(app: &mut App, ui: &mut Ui, game: &Game, own: Option<&mut Session>) {
-    if game.compatdata.is_some() {
+    if game.on_steam() && !game.is_native() {
         app.fetcher.request(crate::net::Job::ProtonDb(game.appid));
     }
     let mut caption = vec![app.hardware_summary()];
-    if game.compatdata.is_none() {
+    if game.is_native() {
         caption.push("NATIVE LINUX".to_owned());
     } else if let Some(Some(tier)) = &app.info(game.appid).tier {
         caption.push(format!("PROTONDB {}", tier.to_uppercase()));
@@ -2236,7 +2278,7 @@ pub(super) fn steam_status(app: &mut App, ui: &mut Ui) {
         if app.steam_closing.is_some() {
             ui.horizontal(|ui| {
                 ui.spinner();
-                ui.label("Closing Steam…");
+                ui.label(format!("Closing {}…", app.launcher_name));
             });
         }
         if let Some(error) = &app.steam_error {
@@ -2244,8 +2286,8 @@ pub(super) fn steam_status(app: &mut App, ui: &mut Ui) {
         }
         if app.steam_closed_by_app && app.steam_closing.is_none() {
             ui.horizontal(|ui| {
-                ui.label("Steam was closed to save the settings.");
-                if ui.add(theme::primary("Start Steam")).clicked() {
+                ui.label(format!("{} was closed to save the settings.", app.launcher_name));
+                if ui.add(theme::primary(format!("Start {}", app.launcher_name))).clicked() {
                     app.pending_action = Some(Action::StartSteam);
                 }
             });
@@ -2263,16 +2305,19 @@ fn review_extras(app: &mut App, ui: &mut Ui, review: &Review) {
     }
     if review.steam_prompt && app.steam_closing.is_none() {
         theme::notice(ui, theme::AMBER, |ui| {
-            ui.label(RichText::new("Steam is running").strong());
-            ui.label("Files are applied. Proton and launch options can only be saved while Steam is closed.")
-                .on_hover_text("Steam keeps them in memory and writes them out when it exits.");
+            let name = review.launcher;
+            ui.label(RichText::new(format!("{name} is running")).strong());
+            ui.label(format!("Files are applied. Proton and launch options can only be saved while {name} is closed."))
+                .on_hover_text(format!(
+                    "{name} keeps them in memory and writes them out again. Closing it stops any download it is doing."
+                ));
             ui.horizontal(|ui| {
-                if ui.add(theme::primary("Close Steam and apply")).clicked() {
+                if ui.add(theme::primary(format!("Close {name} and apply"))).clicked() {
                     app.pending_action = Some(Action::CloseSteamAndApply);
                 }
                 if ui
                     .button("I'll set them myself")
-                    .on_hover_text("Use the Copy buttons and paste the values in Steam")
+                    .on_hover_text(format!("Use the Copy buttons and set the values in {name}"))
                     .clicked()
                 {
                     app.pending_action = Some(Action::KeepSteamOpen);
@@ -2586,9 +2631,61 @@ mod tests {
     }
 
     #[test]
+    fn review_resolves_a_heroic_game_against_heroics_settings() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let build_dir = tmp.path().join("compatibilitytools.d/GE-Proton10-4");
+        fs::create_dir_all(&build_dir).expect("mkdir");
+        fs::write(build_dir.join("proton"), "#!/bin/sh\n").expect("write");
+        fs::write(
+            tmp.path().join("config.json"),
+            r#"{"defaultSettings": {"useGameMode": true, "wineVersion": {"bin": "", "name": "Default Wine", "type": "wine"}}}"#,
+        )
+        .expect("write");
+        let build = ProtonBuild {
+            name: "GE-Proton10-4".into(),
+            internal_name: Some("GE-Proton10-4".into()),
+            version: None,
+            path: build_dir,
+            source: crate::steam::ProtonSource::Custom,
+        };
+        let files = crate::heroic_settings::Files::new(tmp.path(), "alpha1", std::slice::from_ref(&build));
+        let heroic_name = crate::heroic_settings::build_name(&build).expect("name");
+        let steam = SteamContext {
+            files: Some(Files::Heroic(files)),
+            accounts: Vec::new(),
+            account: None,
+            proton: vec![ProtonBuild { internal_name: Some(heroic_name.clone()), ..build }],
+        };
+        let rec = |value: &str| Some(crate::agent::Recommendation { value: value.into(), reason: String::new() });
+        let review = |launch: &str| {
+            let proposal = Proposal { proton: rec("GE-Proton10-4"), launch_options: rec(launch), ..Default::default() };
+            Review::new(proposal, 7, &[], &[], &steam)
+        };
+
+        // The build is offered under Heroic's name for it.
+        let r = review("mangohud gamemoderun %command% -dx12");
+        assert_eq!(r.launcher, "Heroic");
+        let proton = r.proton.as_ref().expect("proton");
+        assert_eq!(proton.target, Some(Setting::Proton(Some(heroic_name))));
+        assert_eq!(proton.current.as_deref(), Some("Default Wine"));
+        assert!(proton.can_apply());
+        // The line is stored the way it reads back from Heroic's fields.
+        let launch = r.launch.as_ref().expect("launch");
+        assert_eq!(
+            launch.target,
+            Some(Setting::LaunchOptions(Some("gamemoderun mangohud %command% -dx12".into())))
+        );
+        assert!(launch.can_apply());
+
+        // Heroic's default already has GameMode on: nothing to apply.
+        let r = review("gamemoderun %command%");
+        assert!(matches!(r.launch.as_ref().expect("launch").status, Status::Applied));
+    }
+
+    #[test]
     fn review_resolves_steam_settings_against_what_steam_has() {
         let tmp = tempfile::tempdir().expect("tempdir");
-        let files = Files {
+        let files = config::Files {
             localconfig: tmp.path().join("localconfig.vdf"),
             config: tmp.path().join("config.vdf"),
         };
@@ -2606,7 +2703,7 @@ mod tests {
             source: crate::steam::ProtonSource::Valve,
         };
         let steam = SteamContext {
-            files: Some(files),
+            files: Some(Files::Steam(files)),
             accounts: Vec::new(),
             account: None,
             proton: vec![build("Proton 11.0", Some("proton_11")), build("Proton Odd", None)],

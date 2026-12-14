@@ -26,6 +26,7 @@ pub fn show(app: &mut App, ui: &mut Ui) {
                 ui.add_space(16.0);
                 ai(app, ui);
                 monitoring(app, ui);
+                pinned(app, ui);
                 data(ui);
                 ui.add_space(32.0);
             });
@@ -135,6 +136,11 @@ fn ai(app: &mut App, ui: &mut Ui) {
         if ui.add_enabled(!running, egui::Button::new("Run setup again")).clicked() {
             app.show_setup = true;
         }
+        if ui.button("Preview achievement pop-up").clicked() {
+            if let Some(sample) = super::unlock::Unlock::sample(app) {
+                sample.play(app);
+            }
+        }
     });
 }
 
@@ -148,6 +154,65 @@ fn monitoring(app: &mut App, ui: &mut Ui) {
              Recording is switched on per game, on its Optimize page.",
         );
         app.settings.manual_analysis = !auto;
+    });
+}
+
+/// Where pinned achievements show over a running game.
+fn pinned(app: &mut App, ui: &mut Ui) {
+    use settings::Place;
+    theme::card(ui, |ui| {
+        ui.spacing_mut().item_spacing.y = 12.0;
+        caption(ui, "PINNED ACHIEVEMENTS ON SCREEN");
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 20.0;
+            // A small picture of the screen: click a spot to put them there.
+            let (cell, gap) = (egui::vec2(46.0, 28.0), 5.0);
+            let size = egui::vec2(cell.x * 3.0 + gap * 4.0, cell.y * 3.0 + gap * 4.0);
+            let (screen, _) = ui.allocate_exact_size(size, egui::Sense::hover());
+            ui.painter().rect_filled(screen, egui::CornerRadius::same(8), theme::BACKGROUND);
+            ui.painter().rect_stroke(screen, egui::CornerRadius::same(8), egui::Stroke::new(1.0, theme::LINE_STRONG), egui::StrokeKind::Inside);
+            for (row, places) in Place::GRID.iter().enumerate() {
+                for (column, place) in places.iter().enumerate() {
+                    let Some(place) = *place else { continue };
+                    let min = screen.min + egui::vec2(gap + column as f32 * (cell.x + gap), gap + row as f32 * (cell.y + gap));
+                    let rect = egui::Rect::from_min_size(min, cell);
+                    let response = ui
+                        .interact(rect, ui.scope_id().with(("place", row, column)), egui::Sense::click())
+                        .on_hover_cursor(egui::CursorIcon::PointingHand)
+                        .on_hover_text(place.label());
+                    let selected = app.settings.pin_place == place;
+                    response.widget_info(|| egui::WidgetInfo::selected(egui::Role::RadioButton, true, selected, place.label()));
+                    let fill = if selected {
+                        theme::ACCENT
+                    } else if response.hovered() || response.has_focus() {
+                        theme::LINE_STRONG
+                    } else {
+                        theme::RAISED
+                    };
+                    ui.painter().rect_filled(rect, egui::CornerRadius::same(5), fill);
+                    if response.clicked() {
+                        // A second click on the chosen spot switches it off.
+                        app.settings.pin_place = if selected { Place::Off } else { place };
+                    }
+                }
+            }
+            ui.vertical(|ui| {
+                ui.spacing_mut().item_spacing.y = 10.0;
+                let place = app.settings.pin_place;
+                let (text, color) = if place == Place::Off { ("Off", theme::MUTED) } else { (place.label(), theme::TEXT) };
+                ui.label(RichText::new(text).font(theme::semibold(17.0)).color(color));
+                ui.label(RichText::new("Up to 3, while the game runs. Use Pin on a game's achievement list.").color(theme::MUTED));
+                let with_pins = app.settings.pins.keys().next().copied();
+                let preview = ui
+                    .add_enabled(with_pins.is_some(), egui::Button::new("Preview for 10 s"))
+                    .on_disabled_hover_text("Pin an achievement first");
+                if let (true, Some(appid)) = (preview.clicked(), with_pins) {
+                    // Saved first: the preview reads the place from the file.
+                    settings::save(&app.settings);
+                    super::spawn_pin_overlay(&["preview", &appid.to_string()]);
+                }
+            });
+        });
     });
 }
 

@@ -148,8 +148,10 @@ pub fn show(app: &mut App, ui: &mut Ui, appid: u32) {
         ui.label("This game is no longer installed.");
         return;
     };
-    app.fetcher.request(Job::Percentages(appid));
-    if game.compatdata.is_some() {
+    if game.on_steam() {
+        app.fetcher.request(Job::Percentages(appid));
+    }
+    if game.on_steam() && !game.is_native() {
         app.fetcher.request(Job::ProtonDb(appid));
         app.fetcher.request(Job::AntiCheat(appid));
     }
@@ -470,7 +472,8 @@ fn action_bar(app: &mut App, ui: &mut Ui, game: &Game) -> Option<Action> {
                 if optimize.clicked() {
                     action = Some(Action::Optimize);
                 }
-                if app.scan.as_ref().is_some_and(|scan| scan.tools.ludusavi.installed) {
+                // Ludusavi is asked by Steam id, which a Heroic game has not.
+                if game.on_steam() && app.scan.as_ref().is_some_and(|scan| scan.tools.ludusavi.installed) {
                     if app.save_job.as_ref().is_some_and(|(id, _)| *id == game.appid) {
                         ui.spinner();
                     } else if big_button(ui, "Back up saves", theme::PANEL, theme::MUTED, 56.0, 22.0, 14.0)
@@ -488,7 +491,10 @@ fn action_bar(app: &mut App, ui: &mut Ui, game: &Game) -> Option<Action> {
                 };
                 fact(ui, "Last played", &played, theme::TEXT);
                 fact(ui, "Play time", &if info.minutes == 0 { "None".to_owned() } else { long_time(info.minutes) }, theme::TEXT);
-                if game.compatdata.is_none() {
+                if let Some(entry) = &game.heroic {
+                    fact(ui, "Store", &format!("{} · Heroic", entry.store.label()), theme::TEXT);
+                }
+                if game.is_native() {
                     fact(ui, "Runs", "Native Linux", theme::TEXT);
                 } else if let Some(Some(tier)) = &info.tier {
                     fact(ui, "ProtonDB", &capitalize(tier), theme::TEXT);
@@ -565,9 +571,11 @@ fn achievements(app: &mut App, ui: &mut Ui, game: &Game) {
                 ui.label(RichText::new("Achievements").font(theme::title_font(32.0)).color(theme::TEXT));
                 ui.add_space(8.0);
                 ui.label(
-                    RichText::new(
-                        "No achievement data yet. Start the game once.",
-                    )
+                    RichText::new(if game.on_steam() {
+                        "No achievement data yet. Start the game once."
+                    } else {
+                        "Achievements are read from Steam. Heroic games have none here."
+                    })
                     .color(theme::MUTED),
                 );
                 return;
@@ -608,8 +616,8 @@ fn achievements(app: &mut App, ui: &mut Ui, game: &Game) {
                 };
                 ui.label(RichText::new(text).color(theme::MUTED));
             }
-            for item in rows {
-                match row(app, ui, appid, item) {
+            for (index, item) in rows.into_iter().enumerate() {
+                match theme::entering(ui, index, |ui| row(app, ui, appid, item)) {
                     Click::Pin => {
                         app.settings.toggle_pin(appid, &item.id);
                         settings::save(&app.settings);
@@ -631,7 +639,7 @@ fn summary(app: &mut App, ui: &mut Ui, unlocked: usize, total: usize) {
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 24.0;
         let fraction = if total == 0 { 0.0 } else { unlocked as f32 / total as f32 };
-        ring(ui, fraction);
+        ring(ui, fraction * theme::fill_in(ui));
         ui.vertical(|ui| {
             ui.spacing_mut().item_spacing.y = 6.0;
             ui.add_space(14.0);
@@ -930,7 +938,7 @@ fn row(app: &mut App, ui: &mut Ui, appid: u32, item: &Achievement) -> Click {
         ui.painter().rect_filled(bar, CornerRadius::same(2), theme::LINE_STRONG);
         let fraction = item.fraction();
         if fraction > 0.0 {
-            let done = Rect::from_min_size(bar.min, egui::vec2(bar.width() * fraction, 4.0));
+            let done = Rect::from_min_size(bar.min, egui::vec2(bar.width() * fraction * theme::fill_in(ui), 4.0));
             ui.painter().rect_filled(done, CornerRadius::same(2), theme::ACCENT);
         }
     }
