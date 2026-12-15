@@ -1,15 +1,50 @@
 # steam-optimizer
 
-A personal Linux desktop tool that lists installed Steam games and uses an AI
-agent to tune each one for this PC: Proton version, Steam launch options and
-the game's own graphics config files.
+A Linux game launcher for Steam and Heroic games with an AI optimizer and
+achievement tools.
 
-**Status: Monitor mode.** The library, the system scan, Auto optimize and
-Monitor work. The agent runs inside a bubblewrap sandbox and only proposes;
-you review a diff of every change, apply what you tick (files are backed up
-first) and can undo each change. Monitor records real play sessions with
-MangoHud and bases the next round on them. Not built yet: a local LLM
-backend.
+- **Library:** installed Steam games, and Epic, GOG and Amazon games from
+  Heroic Games Launcher.
+- **Optimize:** an AI agent proposes the Proton build, launch options and
+  edits to the game's own graphics config files for this PC. It runs inside
+  a bubblewrap sandbox and only proposes: you review every change, apply
+  what you tick (files are backed up first) and can undo each change.
+- **Monitor:** records play sessions with MangoHud and bases the next round
+  on what was measured.
+- **Achievements:** guides, an order to earn them in, a check of your save
+  file, a pinned tracker and an unlock pop-up.
+
+## Install
+
+Download `steam-optimizer-linux-x86_64` from the
+[latest release](https://github.com/AdamD2077/steam-optimizer/releases/latest),
+then:
+
+```bash
+chmod +x steam-optimizer-linux-x86_64
+```
+
+```bash
+./steam-optimizer-linux-x86_64
+```
+
+The release is built on Ubuntu 26.10 and needs glibc 2.43 or newer. On an
+older system, build it from the source (below).
+
+It needs `bubblewrap`, and for the AI features one of Claude Code, Codex or
+Ollama, already installed and logged in.
+
+## Update
+
+Settings ➡ Version ➡ **Check for updates**, or:
+
+```bash
+./steam-optimizer-linux-x86_64 --update
+```
+
+The download is checked against the SHA-256 GitHub lists for it and must
+start on your system before it replaces the program. The previous version
+is kept next to it as a `.old` file.
 
 ## Build
 

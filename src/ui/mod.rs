@@ -230,6 +230,8 @@ pub struct App {
     monitor_error: Option<String>,
     steam_closed_by_app: bool,
     steam_error: Option<String>,
+    /// The Update card on the Settings page.
+    update: settings_page::Update,
     /// "Steam" or "Heroic": the launcher last asked to close.
     launcher_name: &'static str,
 
@@ -355,6 +357,7 @@ impl App {
             monitor_error: None,
             steam_closed_by_app: false,
             steam_error: None,
+            update: settings_page::Update::Idle,
             launcher_name: "Steam",
             installing: None,
             install_result: None,

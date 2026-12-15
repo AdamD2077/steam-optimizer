@@ -3,8 +3,23 @@
 
 use eframe::egui::{self, RichText, Ui};
 
+use std::sync::mpsc::{self, Receiver, TryRecvError};
+
 use super::{open_folder, optimize, theme, App};
+use crate::update::{self, Release};
 use crate::{agent, paths, settings};
+
+/// Where the Update card stands.
+pub enum Update {
+    Idle,
+    Checking(Receiver<Result<Option<Release>, String>>),
+    UpToDate,
+    Available(Release),
+    Installing(String, Receiver<Result<(), String>>),
+    /// Installed; the running program is still the old one.
+    Installed(String),
+    Failed(String),
+}
 
 const MAX_WIDTH: f32 = 860.0;
 
@@ -28,6 +43,7 @@ pub fn show(app: &mut App, ui: &mut Ui) {
                 monitoring(app, ui);
                 pinned(app, ui);
                 data(ui);
+                version(app, ui);
                 ui.add_space(32.0);
             });
         });
@@ -226,4 +242,117 @@ fn data(ui: &mut Ui) {
             open_folder(&dir);
         }
     });
+}
+
+/// The running version, and updating to a newer one from GitHub.
+fn version(app: &mut App, ui: &mut Ui) {
+    // Results of the worker threads.
+    let next = match &app.update {
+        Update::Checking(rx) => match rx.try_recv() {
+            Ok(Ok(Some(release))) => Some(Update::Available(release)),
+            Ok(Ok(None)) => Some(Update::UpToDate),
+            Ok(Err(e)) => Some(Update::Failed(e)),
+            Err(TryRecvError::Empty) => None,
+            Err(TryRecvError::Disconnected) => Some(Update::Failed("The check stopped unexpectedly.".to_owned())),
+        },
+        Update::Installing(version, rx) => match rx.try_recv() {
+            Ok(Ok(())) => Some(Update::Installed(version.clone())),
+            Ok(Err(e)) => Some(Update::Failed(e)),
+            Err(TryRecvError::Empty) => None,
+            Err(TryRecvError::Disconnected) => Some(Update::Failed("The update stopped unexpectedly.".to_owned())),
+        },
+        _ => None,
+    };
+    if let Some(next) = next {
+        app.update = next;
+    }
+
+    let mut next = None;
+    theme::card(ui, |ui| {
+        ui.spacing_mut().item_spacing.y = 12.0;
+        caption(ui, "VERSION");
+        ui.label(RichText::new(update::current()).font(theme::mono(13.0)).color(theme::TEXT));
+        let check = |ui: &mut Ui, label: &str| {
+            ui.button(label)
+                .on_hover_text("Asks GitHub for the newest release. Nothing is downloaded yet.")
+                .clicked()
+        };
+        let start_check = |ui: &Ui| {
+            let (tx, rx) = mpsc::channel();
+            let ctx = ui.ctx().clone();
+            std::thread::spawn(move || {
+                let _ = tx.send(update::check());
+                ctx.request_repaint();
+            });
+            Update::Checking(rx)
+        };
+        match &app.update {
+            Update::Idle => {
+                if check(ui, "Check for updates") {
+                    next = Some(start_check(ui));
+                }
+            }
+            Update::Checking(_) => {
+                ui.horizontal(|ui| {
+                    ui.spinner();
+                    ui.label(RichText::new("Checking…").color(theme::MUTED));
+                });
+            }
+            Update::UpToDate => {
+                ui.horizontal(|ui| {
+                    theme::badge(ui, "Up to date", theme::GREEN);
+                    if check(ui, "Check again") {
+                        next = Some(start_check(ui));
+                    }
+                });
+            }
+            Update::Available(release) => {
+                let label = format!("Update to {}", release.version);
+                let clicked = ui
+                    .add(theme::primary(label))
+                    .on_hover_text(
+                        "Downloads the new version from the project's GitHub releases, checks it, \
+                         and replaces this program. The old one is kept next to it as a .old file.",
+                    )
+                    .clicked();
+                if clicked {
+                    let (tx, rx) = mpsc::channel();
+                    let ctx = ui.ctx().clone();
+                    let release = release.clone();
+                    let version = release.version.clone();
+                    std::thread::spawn(move || {
+                        let _ = tx.send(update::install(&release));
+                        ctx.request_repaint();
+                    });
+                    next = Some(Update::Installing(version, rx));
+                }
+            }
+            Update::Installing(version, _) => {
+                ui.horizontal(|ui| {
+                    ui.spinner();
+                    ui.label(RichText::new(format!("Installing {version}…")).color(theme::MUTED));
+                });
+            }
+            Update::Installed(version) => {
+                ui.horizontal(|ui| {
+                    theme::badge(ui, &format!("{version} installed"), theme::GREEN);
+                    if ui.add(theme::primary("Restart")).clicked() {
+                        match update::restart() {
+                            Ok(()) => ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close),
+                            Err(e) => next = Some(Update::Failed(e)),
+                        }
+                    }
+                });
+            }
+            Update::Failed(error) => {
+                ui.colored_label(theme::RED, error);
+                if check(ui, "Try again") {
+                    next = Some(start_check(ui));
+                }
+            }
+        }
+    });
+    if let Some(next) = next {
+        app.update = next;
+    }
 }

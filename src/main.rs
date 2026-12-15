@@ -21,6 +21,7 @@ mod settings;
 mod steam;
 mod sysinfo;
 mod ui;
+mod update;
 
 use std::process::ExitCode;
 
@@ -54,6 +55,8 @@ USAGE:
     steam-optimizer --screenshot <out.png> <appid> [optimize|monitor|changes|details]
                                  open the window on that page, save a
                                  picture of it and quit
+    steam-optimizer --update     install the newest version from GitHub
+    steam-optimizer --version    print the version
     steam-optimizer --help       show this text
 ";
 
@@ -145,6 +148,29 @@ fn main() -> ExitCode {
             print!("{HELP}");
             ExitCode::SUCCESS
         }
+        Some("--update") => match update::check() {
+            Ok(None) => {
+                println!("steam-optimizer {} is the latest version", update::current());
+                ExitCode::SUCCESS
+            }
+            Ok(Some(release)) => {
+                println!("downloading version {}...", release.version);
+                match update::install(&release) {
+                    Ok(()) => {
+                        println!("updated to version {}", release.version);
+                        ExitCode::SUCCESS
+                    }
+                    Err(e) => {
+                        eprintln!("{e}");
+                        ExitCode::FAILURE
+                    }
+                }
+            }
+            Err(e) => {
+                eprintln!("{e}");
+                ExitCode::FAILURE
+            }
+        },
         Some("--version" | "-V") => {
             println!("steam-optimizer {}", env!("CARGO_PKG_VERSION"));
             ExitCode::SUCCESS
