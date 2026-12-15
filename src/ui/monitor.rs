@@ -400,22 +400,27 @@ pub fn panel(app: &mut App, ui: &mut Ui, game: &Game, finding: Option<&str>, run
                 let vendors: Option<Vec<&str>> =
                     app.scan.as_ref().map(|scan| scan.gpus.iter().map(|gpu| gpu.vendor.as_str()).collect());
                 let wayland = app.scan.as_ref().is_none_or(|scan| scan.session.session_type.as_deref() == Some("wayland"));
-                for tweak in Tweak::ALL {
-                    if (tweak.needs_proton() && game.is_native()) || (tweak == Tweak::GameMode && !gamemode) {
-                        continue;
+                ui.horizontal_wrapped(|ui| {
+                    // Disabled here, not per chip: a chip in a scope of its
+                    // own would not wrap onto the next line.
+                    if busy {
+                        ui.disable();
                     }
-                    let mut on = launch::is_on(current, tweak);
-                    if !on && vendors.as_ref().is_some_and(|vendors| !tweak.fits(vendors, wayland)) {
-                        continue;
+                    ui.spacing_mut().item_spacing = egui::vec2(8.0, 8.0);
+                    for tweak in Tweak::ALL {
+                        if (tweak.needs_proton() && game.is_native()) || (tweak == Tweak::GameMode && !gamemode) {
+                            continue;
+                        }
+                        let mut on = launch::is_on(current, tweak);
+                        if !on && vendors.as_ref().is_some_and(|vendors| !tweak.fits(vendors, wayland)) {
+                            continue;
+                        }
+                        let switch = theme::toggle_chip(ui, &mut on, tweak.label()).on_hover_text(tweak.hint());
+                        if switch.changed() {
+                            action = Some(Action::Set(Launch::Tweak(tweak, on)));
+                        }
                     }
-                    let switch = ui
-                        .add_enabled_ui(!busy, |ui| theme::toggle(ui, &mut on, tweak.label()))
-                        .inner
-                        .on_hover_text(tweak.hint());
-                    if switch.changed() {
-                        action = Some(Action::Set(Launch::Tweak(tweak, on)));
-                    }
-                }
+                });
             }
         }
     });

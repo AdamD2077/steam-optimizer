@@ -138,7 +138,7 @@ pub fn show(app: &mut App, ui: &mut Ui) {
             let total: u64 = app.library.games.iter().map(|g| g.size_bytes).sum();
             let count = format!("{} GAMES · {}", app.library.games.len(), fmt::size(total).to_uppercase());
             ui.label(egui::RichText::new(count).font(theme::mono(12.0)).color(theme::MUTED));
-            ui.label(egui::RichText::new("Library").font(theme::title_font(48.0)).color(theme::TEXT));
+            ui.label(egui::RichText::new("Library").font(theme::title_font(40.0)).color(theme::TEXT));
         });
         ui.with_layout(egui::Layout::right_to_left(Align::Max), |ui| {
             ui.spacing_mut().item_spacing.x = 12.0;

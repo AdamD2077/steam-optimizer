@@ -1446,7 +1446,7 @@ fn page_header(app: &mut App, ui: &mut Ui, game: &Game, own: Option<&mut Session
         ui.vertical(|ui| {
             ui.spacing_mut().item_spacing.y = 8.0;
             ui.label(RichText::new(caption.join(" · ")).font(theme::mono(12.0)).color(theme::MUTED));
-            ui.label(RichText::new("Optimize").font(theme::title_font(48.0)).color(theme::TEXT));
+            ui.label(RichText::new("Optimize").font(theme::title_font(40.0)).color(theme::TEXT));
         });
         let Some(Session { state: State::Review(review), .. }) = own else { return };
         ui.with_layout(Layout::right_to_left(Align::Max), |ui| {
@@ -1464,11 +1464,14 @@ fn page_header(app: &mut App, ui: &mut Ui, game: &Game, own: Option<&mut Session
             } else {
                 (theme::RAISED, theme::MUTED)
             };
-            let apply = big_button(ui, &label, fill, color, 52.0, 32.0, 16.0).on_hover_text(
-                "Applies the ticked rows. Files are backed up first; every change can be undone.",
-            );
-            if enabled && apply.clicked() {
-                app.pending_action = Some(Action::Apply);
+            // With nothing the plan could change, there is no button.
+            if review.tickable() > 0 {
+                let apply = big_button(ui, &label, fill, color, 52.0, 32.0, 16.0).on_hover_text(
+                    "Applies the ticked rows. Files are backed up first; every change can be undone.",
+                );
+                if enabled && apply.clicked() {
+                    app.pending_action = Some(Action::Apply);
+                }
             }
             // The two side actions stay quiet next to Apply.
             let again = big_button(ui, "Run again", theme::PANEL, theme::MUTED, 40.0, 18.0, 14.0)
@@ -2276,18 +2279,15 @@ fn table(app: &mut App, ui: &mut Ui, review: &mut Review) {
 }
 
 fn anti_cheat_warning(ui: &mut Ui, systems: &[String]) {
-    theme::notice(ui, theme::AMBER, |ui| {
-        ui.label(
-            RichText::new(format!("⚠ This game uses anti-cheat: {}", systems.join(", ")))
-                .strong()
-                .color(theme::AMBER),
-        );
-        ui.label("Changed files, launch options or Proton builds can block online play or flag an account.")
-            .on_hover_text(
-                "The game may refuse to start or kick you from online play. Apply only changes \
-                 you understand, and prefer in-game settings for anything you are unsure about.",
-            );
-    });
+    theme::banner(
+        ui,
+        theme::AMBER,
+        &format!("Anti-cheat: {}", systems.join(", ")),
+        "Changes can block online play",
+        "Changed files, launch options or Proton builds can block online play or flag an account. \
+         The game may refuse to start or kick you from online play. Apply only changes you \
+         understand, and prefer in-game settings for anything you are unsure about.",
+    );
 }
 
 /// Turn a click on a start button into a run, asking first if the game is

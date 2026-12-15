@@ -325,3 +325,162 @@ pub fn chip(ui: &mut Ui, text: &str, selected: bool) -> egui::Response {
     ui.painter().galley(rect.center() - galley.size() / 2.0, galley, color);
     response
 }
+
+/// The heading over a group of settings or facts.
+pub fn heading(ui: &mut Ui, text: &str) {
+    ui.add_space(22.0);
+    ui.label(RichText::new(text).font(semibold(13.0)).color(MUTED));
+    ui.add_space(4.0);
+}
+
+/// A thin line across the space on offer.
+pub fn hairline(ui: &mut Ui) {
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 1.0), egui::Sense::hover());
+    ui.painter().hline(rect.x_range(), rect.center().y, Stroke::new(1.0, LINE));
+}
+
+/// A card holding a list of rows, one thing per row.
+pub fn list<R>(ui: &mut Ui, add_contents: impl FnOnce(&mut Ui, &mut Rows) -> R) -> R {
+    Frame::new()
+        .fill(CARD)
+        .stroke(Stroke::new(1.0, CARD_EDGE))
+        .corner_radius(CornerRadius::same(14))
+        .inner_margin(Margin::symmetric(20, 4))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.spacing_mut().item_spacing.y = 0.0;
+            add_contents(ui, &mut Rows(0))
+        })
+        .inner
+}
+
+/// The rows of a `list`: a name and a short note on the left, the control
+/// on the right, a thin line between one row and the next.
+pub struct Rows(usize);
+
+impl Rows {
+    /// Start the next row: the line above it and its top padding.
+    pub fn begin(&mut self, ui: &mut Ui) {
+        if self.0 > 0 {
+            hairline(ui);
+        }
+        self.0 += 1;
+        ui.add_space(13.0);
+    }
+
+    pub fn end(&mut self, ui: &mut Ui) {
+        ui.add_space(13.0);
+    }
+
+    pub fn add<R>(&mut self, ui: &mut Ui, name: &str, note: &str, control: impl FnOnce(&mut Ui) -> R) -> R {
+        self.begin(ui);
+        let inner = ui
+            .horizontal(|ui| {
+                ui.set_min_height(36.0);
+                row_text(ui, name, note, TEXT);
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), control).inner
+            })
+            .inner;
+        self.end(ui);
+        inner
+    }
+}
+
+/// The left side of a row: its name, and a short muted note under it.
+pub fn row_text(ui: &mut Ui, name: &str, note: &str, color: Color32) {
+    if note.is_empty() {
+        // Alone, the name sits in the middle of the row.
+        ui.label(RichText::new(name).font(semibold(15.0)).color(color));
+        return;
+    }
+    ui.vertical(|ui| {
+        ui.spacing_mut().item_spacing.y = 3.0;
+        ui.label(RichText::new(name).font(semibold(15.0)).color(color));
+        if !note.is_empty() {
+            ui.label(RichText::new(note).font(body(13.0)).color(MUTED));
+        }
+    });
+}
+
+/// An on/off switch on its own; `name` is what a screen reader calls it.
+pub fn switch(ui: &mut Ui, on: &mut bool, name: &str) -> egui::Response {
+    let (rect, mut response) = ui.allocate_exact_size(egui::vec2(40.0, 30.0), egui::Sense::click());
+    if response.clicked() {
+        *on = !*on;
+        response.mark_changed();
+    }
+    let enabled = ui.is_enabled();
+    response.widget_info(|| egui::WidgetInfo::selected(egui::Role::CheckBox, enabled, *on, name));
+    let t = ui.ctx().animate_bool(response.id, *on);
+    let track = egui::Rect::from_center_size(rect.center(), egui::vec2(40.0, 22.0));
+    let painter = ui.painter();
+    painter.rect_filled(track, CornerRadius::same(11), mix(LINE_STRONG, ACCENT, t));
+    if response.has_focus() || response.hovered() {
+        painter.rect_stroke(track, CornerRadius::same(11), Stroke::new(1.0, ACCENT_LIGHT), egui::StrokeKind::Outside);
+    }
+    let knob = egui::pos2(track.left() + 11.0 + 18.0 * t, track.center().y);
+    painter.circle_filled(knob, 8.0, mix(MUTED, ON_ACCENT, t));
+    response.on_hover_cursor(egui::CursorIcon::PointingHand)
+}
+
+/// A small dot and a word: a quiet status, such as "Connected".
+pub fn status(ui: &mut Ui, text: &str, color: Color32) {
+    // One piece, so it reads the same in a right-aligned row.
+    let galley = ui.painter().layout_no_wrap(text.to_owned(), body(13.5), color);
+    let size = egui::vec2(15.0 + galley.size().x, galley.size().y.max(16.0));
+    let (rect, _) = ui.allocate_exact_size(size, egui::Sense::hover());
+    ui.painter().circle_filled(egui::pos2(rect.left() + 4.0, rect.center().y), 3.5, color);
+    ui.painter().galley(egui::pos2(rect.left() + 15.0, rect.center().y - galley.size().y / 2.0), galley, color);
+}
+
+/// A rounded on/off choice for a row of them: tinted when it is on.
+pub fn toggle_chip(ui: &mut Ui, on: &mut bool, text: &str) -> egui::Response {
+    let enabled = ui.is_enabled();
+    let color = if *on { ACCENT_LIGHT } else { MUTED };
+    let galley = ui.painter().layout_no_wrap(text.to_owned(), body(13.5), color);
+    let size = egui::vec2(galley.size().x + 26.0 + if *on { 14.0 } else { 0.0 }, 32.0);
+    let (rect, mut response) = ui.allocate_exact_size(size, egui::Sense::click());
+    if response.clicked() {
+        *on = !*on;
+        response.mark_changed();
+    }
+    response.widget_info(|| egui::WidgetInfo::selected(egui::Role::CheckBox, enabled, *on, text));
+    let radius = CornerRadius::same(16);
+    let hot = response.hovered() || response.has_focus();
+    let fill = if *on { mix(PANEL, ACCENT, 0.18) } else if hot { RAISED } else { BACKGROUND };
+    let edge = if *on { mix(PANEL, ACCENT, 0.55) } else if hot { LINE_STRONG } else { LINE };
+    let painter = ui.painter();
+    painter.rect_filled(rect, radius, fill);
+    painter.rect_stroke(rect, radius, Stroke::new(if response.has_focus() { 2.0 } else { 1.0 }, edge), egui::StrokeKind::Inside);
+    let mut left = rect.left() + 13.0;
+    if *on {
+        painter.circle_filled(egui::pos2(left + 3.0, rect.center().y), 3.0, ACCENT);
+        left += 14.0;
+    }
+    painter.galley(egui::pos2(left, rect.center().y - galley.size().y / 2.0), galley, color);
+    response.on_hover_cursor(egui::CursorIcon::PointingHand)
+}
+
+/// One slim line that stands out: a warning that needs no answer. The
+/// details go in `hint`, shown when the pointer rests on it.
+pub fn banner(ui: &mut Ui, color: Color32, strong: &str, rest: &str, hint: &str) {
+    let response = Frame::new()
+        .fill(color.gamma_multiply(0.08))
+        .stroke(Stroke::new(1.0, color.gamma_multiply(0.35)))
+        .corner_radius(CornerRadius::same(10))
+        .inner_margin(Margin::symmetric(14, 9))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 10.0;
+                let (dot, _) = ui.allocate_exact_size(egui::vec2(8.0, 8.0), egui::Sense::hover());
+                ui.painter().circle_filled(dot.center(), 4.0, color);
+                ui.label(RichText::new(strong).font(semibold(14.0)).color(color));
+                ui.add(egui::Label::new(RichText::new(rest).font(body(14.0)).color(MUTED)).truncate());
+            });
+        })
+        .response;
+    if !hint.is_empty() {
+        response.on_hover_text(hint);
+    }
+}

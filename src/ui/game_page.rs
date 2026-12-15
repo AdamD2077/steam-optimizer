@@ -737,18 +737,17 @@ fn tools(app: &mut App, ui: &mut Ui, any_locked: bool) -> bool {
         let button = egui::Button::new(RichText::new(label).font(theme::semibold(14.0)).color(color))
             .fill(fill)
             .min_size(egui::vec2(0.0, 32.0));
-        let response = ui
-            .add_enabled(can, button)
-            .on_hover_text(
-                "The AI puts the locked achievements in the order to earn them: ones from \
-                 the same area together, hard ones last. Press again to return to the list.",
-            )
-            .on_disabled_hover_text(if any_locked {
-                path::unavailable(app).unwrap_or_default()
-            } else {
-                "Every achievement is unlocked."
-            });
-        path_clicked = response.clicked();
+        // With nothing left to earn there is no path to make.
+        if on || any_locked {
+            path_clicked = ui
+                .add_enabled(can, button)
+                .on_hover_text(
+                    "The AI puts the locked achievements in the order to earn them: ones from \
+                     the same area together, hard ones last. Press again to return to the list.",
+                )
+                .on_disabled_hover_text(path::unavailable(app).unwrap_or_default())
+                .clicked();
+        }
         if on {
             return;
         }
@@ -872,24 +871,25 @@ fn row(app: &mut App, ui: &mut Ui, appid: u32, item: &Achievement) -> Click {
         }
         right = button.left() - 16.0;
     }
-    let progress = match (item.unlocked_at, item.progress) {
-        (Some(0), _) => "UNLOCKED".to_owned(),
-        (Some(at), _) => format!("UNLOCKED · {}", fmt::date(at)),
-        (None, Some((now, target))) => format!("{} / {}", count(now), count(target)),
-        (None, None) => "LOCKED".to_owned(),
-    };
+    // Only what the picture does not already say: a locked achievement's
+    // picture is grey, so "locked" is not repeated in words.
+    let mut parts: Vec<String> = Vec::new();
+    if missable {
+        parts.push("MISSABLE".to_owned());
+    }
+    match (item.unlocked_at, item.progress) {
+        (Some(0), _) => parts.push("UNLOCKED".to_owned()),
+        (Some(at), _) => parts.push(fmt::date(at).to_uppercase()),
+        (None, Some((now, target))) => parts.push(format!("{} / {}", count(now), count(target))),
+        (None, None) => {}
+    }
     // The AI's time estimate, once a guide or the path has given one.
-    let progress = match app.minutes(appid, &item.id).filter(|_| !unlocked) {
-        Some(minutes) => format!("{progress} · ≈ {}", path::about(minutes).to_uppercase()),
-        None => progress,
-    };
+    if let Some(minutes) = app.minutes(appid, &item.id).filter(|_| !unlocked) {
+        parts.push(format!("≈ {}", path::about(minutes).to_uppercase()));
+    }
     let rarity = item.global_percent.map(|p| (format!("{} · {}", rarity_word(p), percent(p)), rarity_color(p)));
-    let progress = if missable {
-        (format!("MISSABLE · {progress}"), theme::RED)
-    } else {
-        (progress, theme::MUTED)
-    };
-    let figures = [Some(progress), rarity];
+    let progress = (!parts.is_empty()).then(|| (parts.join(" · "), if missable { theme::RED } else { theme::MUTED }));
+    let figures = [progress, rarity];
     let lines = figures.iter().flatten().count() as f32;
     let mut y = rect.center().y - lines * 11.0;
     let mut figures_left = right;

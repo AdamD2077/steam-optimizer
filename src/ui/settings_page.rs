@@ -21,11 +21,7 @@ pub enum Update {
     Failed(String),
 }
 
-const MAX_WIDTH: f32 = 860.0;
-
-fn caption(ui: &mut Ui, text: &str) {
-    ui.label(RichText::new(text).font(theme::mono(12.0)).color(theme::MUTED));
-}
+const MAX_WIDTH: f32 = 760.0;
 
 pub fn show(app: &mut App, ui: &mut Ui) {
     let before = app.settings.clone();
@@ -36,17 +32,20 @@ pub fn show(app: &mut App, ui: &mut Ui) {
             ui.add_space(side);
             ui.vertical(|ui| {
                 ui.set_width(width);
+                ui.spacing_mut().item_spacing.y = 0.0;
                 ui.add_space(28.0);
-                ui.label(RichText::new("Settings").font(theme::title_font(48.0)).color(theme::TEXT));
-                ui.add_space(16.0);
+                ui.label(RichText::new("Settings").font(theme::title_font(40.0)).color(theme::TEXT));
+                theme::heading(ui, "AI");
                 ai(app, ui);
-                monitoring(app, ui);
-                pinned(app, ui);
-                steam(app, ui);
-                data(ui);
-                app_menu(app, ui);
-                version(app, ui);
-                ui.add_space(32.0);
+                theme::heading(ui, "Play");
+                play(app, ui);
+                if !app.library.roots.is_empty() {
+                    theme::heading(ui, "Steam");
+                    steam(app, ui);
+                }
+                theme::heading(ui, "App");
+                about(app, ui);
+                ui.add_space(40.0);
             });
         });
     });
@@ -55,156 +54,122 @@ pub fn show(app: &mut App, ui: &mut Ui) {
     }
 }
 
+/// One AI to choose: a radio mark, its name, and whether it is there.
+fn backend_row(ui: &mut Ui, known: &agent::Known, found: bool, picked: bool, usable: bool) -> bool {
+    let background = ui.painter().add(egui::Shape::Noop);
+    let inner = ui.horizontal(|ui| {
+        ui.set_min_height(36.0);
+        ui.spacing_mut().item_spacing.x = 14.0;
+        let (dot, _) = ui.allocate_exact_size(egui::vec2(18.0, 18.0), egui::Sense::hover());
+        let ring = if picked { theme::ACCENT } else { theme::LINE_STRONG };
+        ui.painter().circle_stroke(dot.center(), 8.0, egui::Stroke::new(1.5, ring));
+        if picked {
+            ui.painter().circle_filled(dot.center(), 4.5, theme::ACCENT);
+        }
+        let color = if found { theme::TEXT } else { theme::MUTED };
+        theme::row_text(ui, known.what, if found { known.note } else { known.missing }, color);
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            if !found {
+                ui.label(RichText::new("Not installed").font(theme::body(13.5)).color(theme::MUTED));
+            } else if picked {
+                theme::status(ui, "In use", theme::ACCENT_LIGHT);
+            }
+        });
+    });
+    let rect = inner.response.rect.expand2(egui::vec2(10.0, 8.0));
+    let sense = if usable { egui::Sense::click() } else { egui::Sense::hover() };
+    let response = ui.interact(rect, ui.scope_id().with(("backend", known.label)), sense);
+    response.widget_info(|| egui::WidgetInfo::selected(egui::Role::RadioButton, usable, picked, known.what));
+    if usable && (response.hovered() || response.has_focus()) {
+        let fill = egui::Shape::rect_filled(rect, egui::CornerRadius::same(10), theme::ROW_HOVER);
+        ui.painter().set(background, fill);
+    }
+    let response = if usable {
+        response.on_hover_cursor(egui::CursorIcon::PointingHand)
+    } else if found {
+        response.on_hover_text("The AI is working; wait for it to finish")
+    } else {
+        response
+    };
+    response.clicked()
+}
+
 /// Which AI is used, and its model.
 fn ai(app: &mut App, ui: &mut Ui) {
     let running = app.ai_busy();
-    theme::card(ui, |ui| {
-        ui.spacing_mut().item_spacing.y = 12.0;
-        caption(ui, "AI");
+    theme::list(ui, |ui, rows| {
         let chosen = app.backends.get(app.backend_index).map(|backend| backend.label());
         let mut choose = None;
         for known in &agent::KNOWN {
             let found = app.backends.iter().position(|backend| backend.label() == known.label);
             let picked = chosen == Some(known.label);
-            let usable = found.is_some() && !running;
-            let frame = egui::Frame::new()
-                .fill(if picked { theme::mix(theme::PANEL, theme::ACCENT, 0.10) } else { theme::BACKGROUND })
-                .stroke(egui::Stroke::new(1.0, if picked { theme::ACCENT } else { theme::LINE }))
-                .corner_radius(egui::CornerRadius::same(12))
-                .inner_margin(egui::Margin::symmetric(16, 14));
-            let inner = frame.show(ui, |ui| {
-                ui.set_width(ui.available_width());
-                ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = 14.0;
-                    // The mark: a filled dot for the one in use.
-                    let (dot, _) = ui.allocate_exact_size(egui::vec2(18.0, 18.0), egui::Sense::hover());
-                    let ring = if picked { theme::ACCENT } else { theme::LINE_STRONG };
-                    ui.painter().circle_stroke(dot.center(), 8.0, egui::Stroke::new(1.5, ring));
-                    if picked {
-                        ui.painter().circle_filled(dot.center(), 4.5, theme::ACCENT);
-                    }
-                    ui.vertical(|ui| {
-                        ui.spacing_mut().item_spacing.y = 4.0;
-                        ui.horizontal(|ui| {
-                            let color = if found.is_some() { theme::TEXT } else { theme::MUTED };
-                            ui.label(RichText::new(known.what).font(theme::semibold(16.0)).color(color));
-                            ui.label(RichText::new(known.label).font(theme::mono(12.0)).color(theme::MUTED));
-                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                if picked {
-                                    theme::badge(ui, "in use", theme::ACCENT_LIGHT);
-                                } else if found.is_some() {
-                                    theme::badge(ui, "ready", theme::GREEN);
-                                } else {
-                                    theme::badge(ui, "not found", theme::MUTED);
-                                }
-                            });
-                        });
-                        let text = if found.is_some() { known.note } else { known.missing };
-                        ui.add(egui::Label::new(RichText::new(text).color(theme::MUTED)).wrap());
-                    });
-                });
-            });
-            let id = ui.scope_id().with(("backend", known.label));
-            let sense = if usable { egui::Sense::click() } else { egui::Sense::hover() };
-            let response = ui.interact(inner.response.rect, id, sense);
-            response.widget_info(|| {
-                egui::WidgetInfo::selected(egui::Role::RadioButton, usable, picked, known.what)
-            });
-            if response.has_focus() || (usable && response.hovered() && !picked) {
-                ui.painter().rect_stroke(
-                    inner.response.rect,
-                    egui::CornerRadius::same(12),
-                    egui::Stroke::new(1.0, theme::ACCENT_LIGHT),
-                    egui::StrokeKind::Inside,
-                );
-            }
-            let response = if usable {
-                response.on_hover_cursor(egui::CursorIcon::PointingHand)
-            } else if found.is_some() {
-                response.on_hover_text("The AI is working; wait for it to finish")
-            } else {
-                response
-            };
-            if response.clicked() {
+            rows.begin(ui);
+            if backend_row(ui, known, found.is_some(), picked, found.is_some() && !running) {
                 choose = found;
             }
+            rows.end(ui);
         }
         if let Some(index) = choose {
             app.choose_backend(index);
         }
-        if app.backends.is_empty() {
-            ui.colored_label(theme::AMBER, "No AI was found, so the AI features are off.");
-        } else {
-            ui.add_enabled_ui(!running, |ui| {
-                ui.horizontal(|ui| {
-                    ui.label("Model");
-                    optimize::model_picker(app, ui);
-                })
-                .response
-                .on_hover_text("\"Default\" lets the tool choose. For a local model it is the largest one that fits a common graphics card.");
+        if !app.backends.is_empty() {
+            rows.add(ui, "Model", "", |ui| {
+                ui.add_enabled_ui(!running, |ui| optimize::model_picker(app, ui));
             });
         }
         if app.backends.iter().any(|backend| backend.label() == agent::ollama::LABEL) {
             let mut web = !app.settings.local_offline;
-            let changed = theme::toggle(ui, &mut web, "Local model: search the web")
-                .on_hover_text(
-                    "A local model cannot search by itself, so the app does it: it reads the game's \
-                     PCGamingWiki page, searches DuckDuckGo, and hands a few pages to the model. Only \
-                     the game's name and Steam id (and an achievement's name) leave this PC. Off keeps local \
-                     runs fully offline.",
-                )
-                .changed();
+            let changed = rows.add(ui, "Web for the local model", "The app searches and reads for it", |ui| {
+                theme::switch(ui, &mut web, "Web for the local model")
+                    .on_hover_text(
+                        "A local model cannot search by itself, so the app does it: it reads the game's \
+                         PCGamingWiki page, searches DuckDuckGo, and hands a few pages to the model. Only \
+                         the game's name and Steam id (and an achievement's name) leave this PC. Off keeps \
+                         local runs fully offline.",
+                    )
+                    .changed()
+            });
             if changed {
                 app.settings.local_offline = !web;
                 agent::web::set_enabled(web);
                 settings::save(&app.settings);
             }
         }
-        if ui
-            .add_enabled(!running, egui::Button::new("Look for AI tools again"))
-            .on_hover_text("Check again which AI tools are installed, for example after starting Ollama")
-            .clicked()
-        {
+        let note = if app.backends.is_empty() { "None found, so the AI features are off" } else { "" };
+        let scan = rows.add(ui, "Installed AI tools", note, |ui| {
+            ui.add_enabled(!running, egui::Button::new("Look again"))
+                .on_hover_text("Check again which AI tools are installed, for example after starting Ollama")
+                .clicked()
+        });
+        if scan {
             app.detect_backends();
         }
-        if ui.add_enabled(!running, egui::Button::new("Run setup again")).clicked() {
-            app.show_setup = true;
-        }
-        if ui.button("Preview achievement pop-up").clicked() {
-            if let Some(sample) = super::unlock::Unlock::sample(app) {
-                sample.play(app);
-            }
-        }
     });
 }
 
-fn monitoring(app: &mut App, ui: &mut Ui) {
-    theme::card(ui, |ui| {
-        ui.spacing_mut().item_spacing.y = 12.0;
-        caption(ui, "MONITORING");
-        let mut auto = !app.settings.manual_analysis;
-        theme::toggle(ui, &mut auto, "Analyze each session with AI").on_hover_text(
-            "After a recorded session of a minute or more, the AI reads it and proposes fixes. \
-             Recording is switched on per game, on its Optimize page.",
-        );
-        app.settings.manual_analysis = !auto;
-    });
-}
-
-/// Where pinned achievements show over a running game.
-fn pinned(app: &mut App, ui: &mut Ui) {
+/// Sessions and achievements while a game runs.
+fn play(app: &mut App, ui: &mut Ui) {
     use settings::Place;
-    theme::card(ui, |ui| {
-        ui.spacing_mut().item_spacing.y = 12.0;
-        caption(ui, "PINNED ACHIEVEMENTS ON SCREEN");
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 20.0;
+    theme::list(ui, |ui, rows| {
+        let mut auto = !app.settings.manual_analysis;
+        rows.add(ui, "Analyze each session", "The AI reads a recording when the game closes", |ui| {
+            theme::switch(ui, &mut auto, "Analyze each session").on_hover_text(
+                "After a recorded session of a minute or more, the AI reads it and proposes fixes. \
+                 Recording is switched on per game, on its Optimize page.",
+            );
+        });
+        app.settings.manual_analysis = !auto;
+
+        let place = app.settings.pin_place;
+        let where_ = if place == Place::Off { "Off" } else { place.label() };
+        rows.add(ui, "Pinned achievements", where_, |ui| {
+            ui.spacing_mut().item_spacing.x = 14.0;
             // A small picture of the screen: click a spot to put them there.
-            let (cell, gap) = (egui::vec2(46.0, 28.0), 5.0);
+            let (cell, gap) = (egui::vec2(30.0, 18.0), 4.0);
             let size = egui::vec2(cell.x * 3.0 + gap * 4.0, cell.y * 3.0 + gap * 4.0);
             let (screen, _) = ui.allocate_exact_size(size, egui::Sense::hover());
-            ui.painter().rect_filled(screen, egui::CornerRadius::same(8), theme::BACKGROUND);
-            ui.painter().rect_stroke(screen, egui::CornerRadius::same(8), egui::Stroke::new(1.0, theme::LINE_STRONG), egui::StrokeKind::Inside);
+            ui.painter().rect_filled(screen, egui::CornerRadius::same(7), theme::BACKGROUND);
+            ui.painter().rect_stroke(screen, egui::CornerRadius::same(7), egui::Stroke::new(1.0, theme::LINE_STRONG), egui::StrokeKind::Inside);
             for (row, places) in Place::GRID.iter().enumerate() {
                 for (column, place) in places.iter().enumerate() {
                     let Some(place) = *place else { continue };
@@ -223,47 +188,57 @@ fn pinned(app: &mut App, ui: &mut Ui) {
                     } else {
                         theme::RAISED
                     };
-                    ui.painter().rect_filled(rect, egui::CornerRadius::same(5), fill);
+                    ui.painter().rect_filled(rect, egui::CornerRadius::same(4), fill);
                     if response.clicked() {
                         // A second click on the chosen spot switches it off.
                         app.settings.pin_place = if selected { Place::Off } else { place };
                     }
                 }
             }
-            ui.vertical(|ui| {
-                ui.spacing_mut().item_spacing.y = 10.0;
-                let place = app.settings.pin_place;
-                let (text, color) = if place == Place::Off { ("Off", theme::MUTED) } else { (place.label(), theme::TEXT) };
-                ui.label(RichText::new(text).font(theme::semibold(17.0)).color(color));
-                ui.label(RichText::new("Up to 3, while the game runs. Use Pin on a game's achievement list.").color(theme::MUTED));
-                let with_pins = app.settings.pins.keys().next().copied();
-                let preview = ui
-                    .add_enabled(with_pins.is_some(), egui::Button::new("Preview for 10 s"))
-                    .on_disabled_hover_text("Pin an achievement first");
-                if let (true, Some(appid)) = (preview.clicked(), with_pins) {
-                    // Saved first: the preview reads the place from the file.
-                    settings::save(&app.settings);
-                    super::spawn_pin_overlay(&["preview", &appid.to_string()]);
-                }
-            });
+            let with_pins = app.settings.pins.keys().next().copied();
+            let preview = ui
+                .add_enabled(with_pins.is_some(), egui::Button::new("Preview"))
+                .on_hover_text("Shows them for 10 seconds. Up to 3, pinned from a game's achievement list.")
+                .on_disabled_hover_text("Pin an achievement first, on a game's achievement list");
+            if let (true, Some(appid)) = (preview.clicked(), with_pins) {
+                // Saved first: the preview reads the place from the file.
+                settings::save(&app.settings);
+                super::spawn_pin_overlay(&["preview", &appid.to_string()]);
+            }
         });
+
+        let preview = rows.add(ui, "Unlock pop-up", "", |ui| ui.button("Preview").clicked());
+        if preview {
+            if let Some(sample) = super::unlock::Unlock::sample(app) {
+                sample.play(app);
+            }
+        }
     });
 }
 
-fn data(ui: &mut Ui) {
-    let Some(dir) = paths::data_dir() else { return };
-    theme::card(ui, |ui| {
-        ui.spacing_mut().item_spacing.y = 12.0;
-        caption(ui, "DATA");
-        ui.label(RichText::new(dir.display().to_string()).font(theme::mono(13.0)).color(theme::TEXT));
-        if ui.button("Open folder").clicked() {
-            open_folder(&dir);
+/// The app itself: its version, its menu entry, its files.
+fn about(app: &mut App, ui: &mut Ui) {
+    let running = app.ai_busy();
+    theme::list(ui, |ui, rows| {
+        version(app, ui, rows);
+        app_menu(app, ui, rows);
+        if let Some(dir) = paths::data_dir() {
+            let open = rows.add(ui, "Data folder", &dir.display().to_string(), |ui| ui.button("Open").clicked());
+            if open {
+                open_folder(&dir);
+            }
+        }
+        let setup = rows.add(ui, "First-run setup", "", |ui| {
+            ui.add_enabled(!running, egui::Button::new("Run again")).clicked()
+        });
+        if setup {
+            app.show_setup = true;
         }
     });
 }
 
 /// The running version, and updating to a newer one from GitHub.
-fn version(app: &mut App, ui: &mut Ui) {
+fn version(app: &mut App, ui: &mut Ui, rows: &mut theme::Rows) {
     // Results of the worker threads.
     let next = match &app.update {
         Update::Checking(rx) => match rx.try_recv() {
@@ -286,10 +261,16 @@ fn version(app: &mut App, ui: &mut Ui) {
     }
 
     let mut next = None;
-    theme::card(ui, |ui| {
-        ui.spacing_mut().item_spacing.y = 12.0;
-        caption(ui, "VERSION");
-        ui.label(RichText::new(update::current()).font(theme::mono(13.0)).color(theme::TEXT));
+    let note = match &app.update {
+        Update::Idle | Update::Failed(_) if update::replaced() => "Restart needed".to_owned(),
+        Update::UpToDate => "Up to date".to_owned(),
+        Update::Checking(_) => "Checking…".to_owned(),
+        Update::Available(release) => format!("{} is out", release.version),
+        Update::Installing(version, _) => format!("Installing {version}…"),
+        Update::Installed(version) => format!("{version} installed"),
+        Update::Idle | Update::Failed(_) => String::new(),
+    };
+    rows.add(ui, &format!("Version {}", update::current()), &note, |ui| {
         let check = |ui: &mut Ui, label: &str| {
             ui.button(label)
                 .on_hover_text("Asks GitHub for the newest release. Nothing is downloaded yet.")
@@ -304,48 +285,37 @@ fn version(app: &mut App, ui: &mut Ui) {
             });
             Update::Checking(rx)
         };
-        match &app.update {
-            Update::Idle | Update::Failed(_) if update::replaced() => {
-                ui.horizontal(|ui| {
-                    theme::badge(ui, "Restart needed", theme::AMBER);
-                    let clicked = ui
-                        .add(theme::primary("Restart"))
-                        .on_hover_text(
-                            "The program's file changed while the app was open. \
-                             Restarting starts the one that is there now.",
-                        )
-                        .clicked();
-                    if clicked {
-                        match update::restart() {
-                            Ok(()) => ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close),
-                            Err(e) => next = Some(Update::Failed(e)),
-                        }
-                    }
-                });
+        let mut restart = |ui: &mut Ui, hint: &str| {
+            let button = ui.add(theme::primary("Restart"));
+            let button = if hint.is_empty() { button } else { button.on_hover_text(hint) };
+            if button.clicked() {
+                match update::restart() {
+                    Ok(()) => ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close),
+                    Err(e) => next = Some(Update::Failed(e)),
+                }
             }
+        };
+        match &app.update {
+            Update::Idle | Update::Failed(_) if update::replaced() => restart(
+                ui,
+                "The program's file changed while the app was open. Restarting starts the one that is there now.",
+            ),
             Update::Idle => {
                 if check(ui, "Check for updates") {
                     next = Some(start_check(ui));
                 }
             }
-            Update::Checking(_) => {
-                ui.horizontal(|ui| {
-                    ui.spinner();
-                    ui.label(RichText::new("Checking…").color(theme::MUTED));
-                });
+            Update::Checking(_) | Update::Installing(..) => {
+                ui.spinner();
             }
             Update::UpToDate => {
-                ui.horizontal(|ui| {
-                    theme::badge(ui, "Up to date", theme::GREEN);
-                    if check(ui, "Check again") {
-                        next = Some(start_check(ui));
-                    }
-                });
+                if check(ui, "Check again") {
+                    next = Some(start_check(ui));
+                }
             }
             Update::Available(release) => {
-                let label = format!("Update to {}", release.version);
                 let clicked = ui
-                    .add(theme::primary(label))
+                    .add(theme::primary("Update"))
                     .on_hover_text(
                         "Downloads the new version from the project's GitHub releases, checks it, \
                          and replaces this program. The old one is kept next to it as a .old file.",
@@ -363,91 +333,92 @@ fn version(app: &mut App, ui: &mut Ui) {
                     next = Some(Update::Installing(version, rx));
                 }
             }
-            Update::Installing(version, _) => {
-                ui.horizontal(|ui| {
-                    ui.spinner();
-                    ui.label(RichText::new(format!("Installing {version}…")).color(theme::MUTED));
-                });
-            }
-            Update::Installed(version) => {
-                ui.horizontal(|ui| {
-                    theme::badge(ui, &format!("{version} installed"), theme::GREEN);
-                    if ui.add(theme::primary("Restart")).clicked() {
-                        match update::restart() {
-                            Ok(()) => ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close),
-                            Err(e) => next = Some(Update::Failed(e)),
-                        }
-                    }
-                });
-            }
-            Update::Failed(error) => {
-                ui.colored_label(theme::RED, error);
+            Update::Installed(_) => restart(ui, ""),
+            Update::Failed(_) => {
                 if check(ui, "Try again") {
                     next = Some(start_check(ui));
                 }
             }
         }
     });
+    if let Update::Failed(error) = &app.update {
+        ui.colored_label(theme::RED, error);
+        ui.add_space(12.0);
+    }
     if let Some(next) = next {
         app.update = next;
     }
 }
 
 /// Put the app in the desktop's app menu, or take it out again.
-fn app_menu(app: &mut App, ui: &mut Ui) {
+fn app_menu(app: &mut App, ui: &mut Ui, rows: &mut theme::Rows) {
     let installed = *app.shortcut.get_or_insert_with(shortcut::is_installed);
-    theme::card(ui, |ui| {
-        ui.spacing_mut().item_spacing.y = 12.0;
-        caption(ui, "APP MENU");
-        let result = ui
-            .horizontal(|ui| {
-                if installed {
-                    theme::badge(ui, "In the app menu", theme::GREEN);
-                    ui.button("Remove")
-                        .on_hover_text("Deletes the menu entry and its icon. The app itself stays.")
-                        .clicked()
-                        .then(shortcut::remove)
-                } else {
-                    ui.add(theme::primary("Add to app menu"))
-                        .on_hover_text(
-                            "Adds Steam Optimizer to your desktop's app menu, starting it from where \
-                             it is now. If you move the program, add it again.",
-                        )
-                        .clicked()
-                        .then(shortcut::install)
-                }
-            })
-            .inner;
-        if let Some(result) = result {
-            app.shortcut_error = result.err();
-            // Read the state back from disk.
-            app.shortcut = None;
-        }
-        if let Some(error) = &app.shortcut_error {
-            ui.colored_label(theme::RED, error);
+    let note = if installed { "Added" } else { "Not added" };
+    let result = rows.add(ui, "App menu", note, |ui| {
+        if installed {
+            ui.button("Remove")
+                .on_hover_text("Deletes the menu entry and its icon. The app itself stays.")
+                .clicked()
+                .then(shortcut::remove)
+        } else {
+            ui.add(theme::primary("Add"))
+                .on_hover_text(
+                    "Adds Steam Optimizer to your desktop's app menu, starting it from where \
+                     it is now. If you move the program, add it again.",
+                )
+                .clicked()
+                .then(shortcut::install)
         }
     });
+    if let Some(result) = result {
+        app.shortcut_error = result.err();
+        // Read the state back from disk.
+        app.shortcut = None;
+    }
+    if let Some(error) = &app.shortcut_error {
+        ui.colored_label(theme::RED, error);
+        ui.add_space(12.0);
+    }
 }
 
 /// Saving launch options and the Proton build without closing Steam.
 fn steam(app: &mut App, ui: &mut Ui) {
     use crate::steam::{config, remote};
-    if app.library.roots.is_empty() {
-        return;
-    }
-    theme::card(ui, |ui| {
-        ui.spacing_mut().item_spacing.y = 12.0;
-        caption(ui, "STEAM");
+    theme::list(ui, |ui, rows| {
         let mut on = app.settings.live_steam;
-        let changed = theme::toggle(ui, &mut on, "Save settings while Steam runs")
-            .on_hover_text(
-                "Launch options and the Proton build are saved through Steam itself, so it does \
-                 not have to be closed. This opens Steam's remote control on a local port: while \
-                 it is on, any program on this PC can control Steam's interface through it. It is \
-                 not reachable from the internet. Unofficial; a Steam update can break it, and the \
-                 app then asks to close Steam as before.",
-            )
-            .changed();
+        let (note, color) = if !app.settings.live_steam {
+            ("Launch options and Proton, without closing Steam", theme::MUTED)
+        } else if remote::ready() {
+            ("Connected", theme::GREEN)
+        } else if config::is_running() {
+            ("Restart Steam once to switch it on", theme::AMBER)
+        } else {
+            ("Switches on when Steam starts", theme::MUTED)
+        };
+        rows.begin(ui);
+        let changed = ui
+            .horizontal(|ui| {
+                ui.set_min_height(36.0);
+                ui.vertical(|ui| {
+                    ui.spacing_mut().item_spacing.y = 3.0;
+                    ui.label(RichText::new("Save while Steam runs").font(theme::semibold(15.0)).color(theme::TEXT));
+                    ui.label(RichText::new(note).font(theme::body(13.0)).color(color));
+                });
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    theme::switch(ui, &mut on, "Save while Steam runs")
+                        .on_hover_text(
+                            "Launch options and the Proton build are saved through Steam itself, so it does \
+                             not have to be closed. This opens Steam's remote control on a local port: while \
+                             it is on, any program on this PC can control Steam's interface through it. It is \
+                             not reachable from the internet. Unofficial; a Steam update can break it, and the \
+                             app then asks to close Steam as before.",
+                        )
+                        .changed()
+                })
+                .inner
+            })
+            .inner;
+        rows.end(ui);
         if changed {
             let mut error = None;
             for root in &app.library.roots {
@@ -472,14 +443,7 @@ fn steam(app: &mut App, ui: &mut Ui) {
         }
         if let Some(error) = &app.steam_switch_error {
             ui.colored_label(theme::RED, error);
-        } else if app.settings.live_steam {
-            if remote::ready() {
-                theme::badge(ui, "Connected", theme::GREEN);
-            } else if config::is_running() {
-                ui.label(RichText::new("Restart Steam once to switch it on").color(theme::AMBER));
-            } else {
-                ui.weak("Switches on when Steam starts");
-            }
+            ui.add_space(12.0);
         }
     });
 }

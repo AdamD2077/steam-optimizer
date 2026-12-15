@@ -1,6 +1,6 @@
 //! "My PC": the saved system scan, with a rescan button.
 
-use eframe::egui::{self, Align, Color32, Layout, RichText, Ui};
+use eframe::egui::{self, Align, Layout, RichText, Ui};
 
 use super::home::big_button;
 use super::{short_gpu, theme, App};
@@ -94,7 +94,7 @@ fn header(app: &mut App, ui: &mut Ui) -> bool {
                 None => "NOT SCANNED YET".to_owned(),
             };
             caption(ui, &when);
-            ui.label(RichText::new("My PC").font(theme::title_font(48.0)).color(theme::TEXT));
+            ui.label(RichText::new("My PC").font(theme::title_font(40.0)).color(theme::TEXT));
         });
         ui.with_layout(Layout::right_to_left(Align::Max), |ui| {
             ui.spacing_mut().item_spacing.x = 12.0;
@@ -161,18 +161,21 @@ pub(super) fn fact(ui: &mut Ui, label: &str, value: &str) {
     });
 }
 
-/// A name on the left, small print and a badge on the right.
-fn listed(ui: &mut Ui, name: &str, detail: &str, badge: Option<(&str, Color32)>, extra: impl FnOnce(&mut Ui)) {
+/// A tool: its name and what it is for; on the right its version with a
+/// green dot when it is installed, or `missing` (an Install button).
+fn listed(ui: &mut Ui, name: &str, what: &str, version: Option<&str>, missing: impl FnOnce(&mut Ui)) {
     ui.horizontal(|ui| {
-        ui.set_min_height(30.0);
-        ui.label(RichText::new(name).font(theme::semibold(14.5)).color(theme::TEXT));
-        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            ui.spacing_mut().item_spacing.x = 10.0;
-            if let Some((text, color)) = badge {
-                theme::badge(ui, text, color);
+        ui.set_min_height(32.0);
+        ui.spacing_mut().item_spacing.x = 10.0;
+        let color = if version.is_some() { theme::TEXT } else { theme::MUTED };
+        ui.label(RichText::new(name).font(theme::semibold(14.5)).color(color));
+        ui.label(RichText::new(what).font(theme::body(13.0)).color(theme::MUTED));
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| match version {
+            Some(version) => {
+                let text = if version.is_empty() { "Installed" } else { version };
+                theme::status(ui, text, theme::GREEN);
             }
-            extra(ui);
-            ui.add(egui::Label::new(RichText::new(detail).font(theme::mono(12.0)).color(theme::MUTED)).truncate());
+            None => missing(ui),
         });
     });
 }
@@ -257,9 +260,10 @@ fn sections(ui: &mut Ui, scan: &SystemScan, installing: Option<Package>, proton:
     let mut install = None;
     let mut get_proton = false;
     let system = |ui: &mut Ui| {
+        ui.spacing_mut().item_spacing.y = 0.0;
+        theme::heading(ui, "System");
         theme::card(ui, |ui| {
-            ui.spacing_mut().item_spacing.y = 10.0;
-            caption(ui, "SYSTEM");
+            ui.spacing_mut().item_spacing.y = 11.0;
             fact(ui, "Distro", &or_unknown(&scan.distro));
             fact(ui, "Kernel", &or_unknown(&scan.kernel));
             let mut session = or_unknown(&scan.session.desktop);
@@ -287,9 +291,10 @@ fn sections(ui: &mut Ui, scan: &SystemScan, installing: Option<Package>, proton:
         });
     };
     let mut tools = |ui: &mut Ui| {
+        ui.spacing_mut().item_spacing.y = 0.0;
+        theme::heading(ui, "Tools");
         theme::card(ui, |ui| {
-            ui.spacing_mut().item_spacing.y = 6.0;
-            caption(ui, "TOOLS");
+            ui.spacing_mut().item_spacing.y = 5.0;
             for (package, tool, what) in [
                 (Package::MangoHud, &scan.tools.mangohud, "Records sessions"),
                 (Package::GameMode, &scan.tools.gamemode, "Keeps the processor fast"),
@@ -301,47 +306,8 @@ fn sections(ui: &mut Ui, scan: &SystemScan, installing: Option<Package>, proton:
                 }
             }
             let saves = &scan.tools.ludusavi;
-            if saves.installed {
-                let version = saves.version.as_deref().unwrap_or_default();
-                listed(ui, "Ludusavi", version, Some(("installed", theme::GREEN)), |_| {});
-            } else {
-                listed(ui, "Ludusavi", "Backs up saves", Some(("not installed", theme::MUTED)), |_| {});
-            }
-        });
-        theme::card(ui, |ui| {
-            ui.spacing_mut().item_spacing.y = 6.0;
-            caption(ui, "PROTON");
-            if scan.proton.is_empty() {
-                ui.label(RichText::new("No Proton builds found.").color(theme::MUTED));
-            }
-            for build in &scan.proton {
-                let source = match build.source {
-                    ProtonSource::Valve => ("Steam", theme::MUTED),
-                    ProtonSource::Custom => ("custom", theme::ACCENT_LIGHT),
-                };
-                listed(ui, &build.name, build.version.as_deref().unwrap_or_default(), Some(source), |_| {});
-            }
-            ui.add_space(4.0);
-            ui.horizontal(|ui| match proton {
-                Proton::Working(status) => {
-                    ui.spinner();
-                    ui.label(RichText::new(status).color(theme::MUTED));
-                }
-                other => {
-                    get_proton = ui
-                        .button("Get the newest GE-Proton")
-                        .on_hover_text("Downloads about 600 MB from the GE-Proton project on GitHub and checks it before unpacking")
-                        .clicked();
-                    match other {
-                        Proton::Done(text) => {
-                            ui.colored_label(theme::GREEN, text);
-                        }
-                        Proton::Failed(text) => {
-                            ui.add(egui::Label::new(RichText::new(text).color(theme::RED)).wrap());
-                        }
-                        _ => {}
-                    }
-                }
+            listed(ui, "Ludusavi", "Backs up saves", saves.installed.then(|| saves.version.as_deref().unwrap_or_default()), |ui| {
+                ui.label(RichText::new("Not installed").font(theme::body(13.5)).color(theme::MUTED));
             });
         });
     };
@@ -357,30 +323,81 @@ fn sections(ui: &mut Ui, scan: &SystemScan, installing: Option<Package>, proton:
         system(ui);
         tools(ui);
     }
+
+    ui.spacing_mut().item_spacing.y = 0.0;
+    theme::heading(ui, &format!("Proton · {}", scan.proton.len()));
+    theme::card(ui, |ui| {
+        ui.spacing_mut().item_spacing.y = 4.0;
+        if scan.proton.is_empty() {
+            ui.label(RichText::new("No Proton builds found.").color(theme::MUTED));
+        }
+        // Names only, side by side; the exact version is one hover away.
+        let columns = if wide { 3 } else { 1 };
+        let inner = ui.available_width();
+        let cell = (inner - gap * (columns - 1) as f32) / columns as f32;
+        for row in scan.proton.chunks(columns) {
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = gap;
+                for build in row {
+                    let (rect, response) = ui.allocate_exact_size(egui::vec2(cell, 30.0), egui::Sense::hover());
+                    let valve = build.source == ProtonSource::Valve;
+                    let color = if valve { theme::MUTED } else { theme::ACCENT };
+                    ui.painter().circle_filled(egui::pos2(rect.left() + 4.0, rect.center().y), 3.0, color);
+                    let galley = ui.painter().layout_no_wrap(build.name.clone(), theme::body(14.0), theme::TEXT);
+                    let text = rect.with_min_x(rect.left() + 18.0);
+                    ui.painter().with_clip_rect(text).galley(
+                        egui::pos2(text.left(), rect.center().y - galley.size().y / 2.0),
+                        galley,
+                        theme::TEXT,
+                    );
+                    let from = if valve { "From Steam" } else { "Added by you" };
+                    response.on_hover_text(format!("{}\n{}\n{from}", build.name, build.version.as_deref().unwrap_or_default()));
+                }
+            });
+        }
+        ui.add_space(8.0);
+        ui.horizontal(|ui| match proton {
+            Proton::Working(status) => {
+                ui.spinner();
+                ui.label(RichText::new(status).color(theme::MUTED));
+            }
+            other => {
+                get_proton = ui
+                    .button("Get the newest GE-Proton")
+                    .on_hover_text("Downloads about 600 MB from the GE-Proton project on GitHub and checks it before unpacking")
+                    .clicked();
+                match other {
+                    Proton::Done(text) => {
+                        ui.colored_label(theme::GREEN, text);
+                    }
+                    Proton::Failed(text) => {
+                        ui.add(egui::Label::new(RichText::new(text).color(theme::RED)).wrap());
+                    }
+                    _ => {}
+                }
+            }
+        });
+    });
     (install, get_proton)
 }
 
 /// One tool. Returns true if its Install button was clicked.
 fn tool_row(ui: &mut Ui, package: Package, tool: &Tool, what: &str, installing: Option<Package>) -> bool {
     let mut clicked = false;
-    if tool.installed {
-        let version = tool.version.as_deref().unwrap_or_default();
-        listed(ui, package.label(), version, Some(("installed", theme::GREEN)), |_| {});
-    } else {
-        listed(ui, package.label(), what, None, |ui| {
-            if installing == Some(package) {
-                ui.spinner().on_hover_text("Installing… answer the password prompt if one appears.");
-            } else {
-                clicked = ui
-                    .add_enabled(installing.is_none(), theme::primary("Install"))
-                    .on_hover_text(
-                        "Installs it with your system's package manager. \
-                         Your desktop will ask for your password.",
-                    )
-                    .clicked();
-            }
-        });
-    }
+    let version = tool.installed.then(|| tool.version.as_deref().unwrap_or_default());
+    listed(ui, package.label(), what, version, |ui| {
+        if installing == Some(package) {
+            ui.spinner().on_hover_text("Installing… answer the password prompt if one appears.");
+        } else {
+            clicked = ui
+                .add_enabled(installing.is_none(), theme::primary("Install"))
+                .on_hover_text(
+                    "Installs it with your system's package manager. \
+                     Your desktop will ask for your password.",
+                )
+                .clicked();
+        }
+    });
     clicked
 }
 
