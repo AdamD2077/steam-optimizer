@@ -73,9 +73,34 @@ pub fn is_enabled(options: &str) -> bool {
     find_token(options).is_some()
 }
 
+/// MangoHud's option that keeps its overlay off the screen. Logging goes on.
+const NO_DISPLAY: &str = "no_display";
+
+/// Is the overlay hidden while the app records?
+pub fn hud_hidden(options: &str) -> bool {
+    find_token(options).is_some_and(|token| token.split(',').any(|part| part == NO_DISPLAY))
+}
+
+/// Launch options with the overlay shown or hidden while recording. Without
+/// the app's logging in them there is nothing to change.
+pub fn set_hud(options: &str, show: bool) -> String {
+    let Some(token) = find_token(options) else {
+        return options.to_owned();
+    };
+    let mut parts: Vec<&str> = token.split(',').filter(|part| *part != NO_DISPLAY).collect();
+    if !show {
+        parts.push(NO_DISPLAY);
+    }
+    options.replacen(token, &parts.join(","), 1)
+}
+
 /// Launch options with logging into `dir` added. Everything already there
 /// is kept.
 pub fn enable(options: &str, dir: &Path) -> Result<String, MonitorError> {
+    enable_new(options, dir).map(|new| set_hud(&new, !hud_hidden(options)))
+}
+
+fn enable_new(options: &str, dir: &Path) -> Result<String, MonitorError> {
     let options = disable(options);
     let words = || options.split_whitespace();
     if words().any(|w| w.starts_with("MANGOHUD_CONFIG=")) {
@@ -299,6 +324,26 @@ pub fn report(session: &Session) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_overlay_can_be_hidden_while_logging_stays_on() {
+        let on = enable("gamemoderun %command%", Path::new("/d/7")).expect("enable");
+        assert!(!hud_hidden(&on));
+        let hidden = set_hud(&on, false);
+        assert_eq!(
+            hidden,
+            "MANGOHUD_CONFIG=read_cfg,output_folder=/d/7,autostart_log=1,no_display gamemoderun mangohud %command%"
+        );
+        assert!(is_enabled(&hidden) && hud_hidden(&hidden));
+        // Hiding twice changes nothing; showing puts the line back.
+        assert_eq!(set_hud(&hidden, false), hidden);
+        assert_eq!(set_hud(&hidden, true), on);
+        // Switching recording on again keeps the choice; off removes it all.
+        assert_eq!(enable(&hidden, Path::new("/d/7")).as_deref(), Ok(hidden.as_str()));
+        assert_eq!(disable(&hidden), "gamemoderun %command%");
+        // Without the app's logging there is nothing to hide.
+        assert_eq!(set_hud("mangohud %command%", false), "mangohud %command%");
+    }
+
     use super::*;
     use crate::backup::ChangeKind;
 

@@ -40,6 +40,8 @@ pub enum Launch {
     Recording(bool),
     /// One launch switch on or off.
     Tweak(Tweak, bool),
+    /// MangoHud's overlay shown or hidden while recording.
+    Hud(bool),
 }
 
 /// Something the user clicked in the section.
@@ -118,6 +120,7 @@ impl App {
                 monitor::enable(old, &dir).map_err(|e| e.to_string())?
             }
             Launch::Recording(false) => monitor::disable(old),
+            Launch::Hud(show) => monitor::set_hud(old, show),
             // HDR only works through the Wayland driver.
             Launch::Tweak(Tweak::Hdr, true) => launch::set(&launch::set(old, Tweak::Hdr, true), Tweak::Wayland, true),
             Launch::Tweak(Tweak::Wayland, false) => launch::set(&launch::set(old, Tweak::Hdr, false), Tweak::Wayland, false),
@@ -361,6 +364,19 @@ pub fn panel(app: &mut App, ui: &mut Ui, game: &Game, finding: Option<&str>, run
                         );
                     if switch.changed() {
                         action = Some(Action::Set(Launch::Recording(on)));
+                    }
+                    if on {
+                        let mut show = !monitor::hud_hidden(options.as_deref().unwrap_or_default());
+                        let hud = ui
+                            .add_enabled_ui(!busy, |ui| theme::toggle(ui, &mut show, "Show HUD in game"))
+                            .inner
+                            .on_hover_text(
+                                "MangoHud's overlay with frame rate and load. Off hides it; the \
+                                 session is still recorded. Right Shift + F12 toggles it in game.",
+                            );
+                        if hud.changed() {
+                            action = Some(Action::Set(Launch::Hud(show)));
+                        }
                     }
                     let mut auto = !app.settings.manual_analysis;
                     let analysis = theme::toggle(ui, &mut auto, "AI analysis after each session")
