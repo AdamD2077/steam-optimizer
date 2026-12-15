@@ -219,6 +219,8 @@ pub struct App {
     /// The game an Auto optimize run was asked for; a game with anti-cheat
     /// waits here for confirmation.
     wants_start: Option<u32>,
+    /// The run waiting in `wants_start` is a repair, not a tuning run.
+    wants_fix: bool,
     /// Steam account picked for launch options, if not the most recent.
     account_choice: Option<String>,
     /// Waiting for Steam to exit before saving settings for this appid.
@@ -354,6 +356,7 @@ impl App {
             game_paths: None,
             anti_cheat: None,
             wants_start: None,
+            wants_fix: false,
             account_choice: None,
             steam_closing: None,
             monitor: None,

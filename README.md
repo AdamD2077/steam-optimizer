@@ -9,6 +9,9 @@ achievement tools.
   edits to the game's own graphics config files for this PC. It runs inside
   a bubblewrap sandbox and only proposes: you review every change, apply
   what you tick (files are backed up first) and can undo each change.
+- **Won't start?:** for a game that does not open, the app gathers the
+  launcher's logs and the game's crash logs, and the AI proposes a fix
+  (Proton build, launch options, a broken setting) to review and apply.
 - **Monitor:** records play sessions with MangoHud and bases the next round
   on what was measured.
 - **Achievements:** guides, an order to earn them in, a check of your save

@@ -498,6 +498,29 @@ impl App {
 
     /// Start an agent run for `game`; the result arrives through
     /// `poll_optimize`.
+    /// Collect what is known about a game that does not start and have the
+    /// AI propose a fix. Nothing is changed until the user applies it.
+    pub(super) fn start_fix(&mut self, game: &Game, ctx: &egui::Context) {
+        let steam = self.steam_context(game.appid);
+        let (launch, internal) = steam
+            .files
+            .as_ref()
+            .and_then(|files| files.current(game.appid).ok())
+            .unwrap_or_default();
+        // The launcher stores a build's internal name; the agent knows the
+        // builds by the names in the system scan.
+        let proton = internal.map(|internal| {
+            steam
+                .proton
+                .iter()
+                .find(|build| build.internal_name.as_deref() == Some(&internal))
+                .map_or(internal.clone(), |build| build.name.clone())
+        });
+        let paths = self.game_paths(game);
+        let evidence = crate::diagnose::evidence(game, &paths, launch.as_deref(), proton.as_deref());
+        self.start_run(game, Task::Fix { evidence }, ctx);
+    }
+
     pub(super) fn start_run(&mut self, game: &Game, task: Task, ctx: &egui::Context) {
         let Some(backend) = self.backends.get(self.backend_index).cloned() else {
             return;
@@ -1002,6 +1025,7 @@ pub(super) fn handle_action(app: &mut App, game: &Game, ctx: &egui::Context) {
             let task = Task::Optimize;
             app.start_run(game, task, ctx);
         }
+        Action::Fix => app.start_fix(game, ctx),
         Action::Apply => app.apply_selected(game.appid),
         Action::Level(level) => {
             // Like a preset in a game's menu: it replaces picks made by hand.
@@ -1035,6 +1059,8 @@ pub(super) fn handle_action(app: &mut App, game: &Game, ctx: &egui::Context) {
 pub enum Action {
     /// Start an Auto optimize run.
     Start,
+    /// Ask the AI why the game does not start.
+    Fix,
     Apply,
     /// Move the slider to this stop.
     Level(usize),
@@ -1062,6 +1088,9 @@ pub enum ClosePurpose {
     /// Session logging on or off.
     Monitor(super::monitor::Launch),
 }
+
+const FIX_HINT: &str = "The AI reads the game's crash logs and what the launcher logged, looks up the \
+    error, and proposes a fix. Nothing changes until you press Apply; this plan is replaced.";
 
 /// Frame rates offered as a target.
 const FPS_TARGETS: [u32; 7] = [30, 60, 90, 120, 144, 165, 240];
@@ -1422,6 +1451,13 @@ fn page_header(app: &mut App, ui: &mut Ui, game: &Game, own: Option<&mut Session
                 .on_hover_text("Ask the AI again; this plan is replaced");
             if again.clicked() && app.scan.is_some() {
                 app.wants_start = Some(game.appid);
+                app.wants_fix = false;
+            }
+            let fix = big_button(ui, "Won't start?", theme::RAISED, theme::TEXT, 52.0, 24.0, 15.0)
+                .on_hover_text(FIX_HINT);
+            if fix.clicked() && app.scan.is_some() {
+                app.wants_start = Some(game.appid);
+                app.wants_fix = true;
             }
         });
     });
@@ -1529,6 +1565,14 @@ fn intro(app: &mut App, ui: &mut Ui, game: &Game, busy_elsewhere: Option<&str>) 
             });
         if button.clicked() {
             app.wants_start = Some(game.appid);
+            app.wants_fix = false;
+        }
+        if ui.add_enabled(ready, egui::Button::new("Won't start?").min_size(egui::vec2(0.0, 40.0)))
+            .on_hover_text(FIX_HINT)
+            .clicked()
+        {
+            app.wants_start = Some(game.appid);
+            app.wants_fix = true;
         }
         match busy_elsewhere {
             Some(name) => ui.weak(format!("{name} is being optimized")),
@@ -2217,20 +2261,30 @@ fn confirm_start(app: &mut App, ui: &mut Ui, game: &Game, has_anti_cheat: bool) 
     if app.wants_start != Some(game.appid) {
         return;
     }
+    let fix = app.wants_fix;
+    let action = || if fix { Action::Fix } else { Action::Start };
     if !has_anti_cheat {
         app.wants_start = None;
-        app.pending_action = Some(Action::Start);
+        app.wants_fix = false;
+        app.pending_action = Some(action());
         return;
     }
     theme::notice(ui, theme::AMBER, |ui| {
-        ui.label(RichText::new("This game uses anti-cheat. Optimize it anyway?").strong());
+        let (question, go) = if fix {
+            ("This game uses anti-cheat. Look for a fix anyway?", "Look anyway")
+        } else {
+            ("This game uses anti-cheat. Optimize it anyway?", "Optimize anyway")
+        };
+        ui.label(RichText::new(question).strong());
         ui.horizontal(|ui| {
-            if ui.button("Optimize anyway").clicked() {
+            if ui.button(go).clicked() {
                 app.wants_start = None;
-                app.pending_action = Some(Action::Start);
+                app.wants_fix = false;
+                app.pending_action = Some(action());
             }
             if ui.button("Cancel").clicked() {
                 app.wants_start = None;
+                app.wants_fix = false;
             }
         });
     });

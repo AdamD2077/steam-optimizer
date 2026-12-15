@@ -419,7 +419,7 @@ Only report what the save shows. If the save does not record progress towards th
 "#,
             );
         }
-        Task::Optimize | Task::Monitor { .. } => {}
+        Task::Optimize | Task::Monitor { .. } | Task::Fix { .. } => {}
     }
     p
 }

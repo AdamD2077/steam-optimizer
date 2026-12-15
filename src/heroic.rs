@@ -31,7 +31,7 @@ pub enum Store {
 
 impl Store {
     /// The name Heroic uses for the store's helper program.
-    fn runner(self) -> &'static str {
+    pub fn runner(self) -> &'static str {
         match self {
             Store::Epic => "legendary",
             Store::Gog => "gog",

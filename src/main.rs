@@ -2,6 +2,7 @@
 
 mod agent;
 mod backup;
+mod diagnose;
 mod fmt;
 mod guides;
 mod heroic;
@@ -56,6 +57,12 @@ USAGE:
     steam-optimizer --screenshot <out.png> <appid> [optimize|monitor|changes|details]
                                  open the window on that page, save a
                                  picture of it and quit
+    steam-optimizer --fix <appid> [backend]
+                                 ask the AI why a game does not start and
+                                 print its proposed fix; nothing is applied
+    steam-optimizer --diagnose <appid>
+                                 print what the app can find out about why
+                                 a game does not start (no AI involved)
     steam-optimizer --update     install the newest version from GitHub
     steam-optimizer --version    print the version
     steam-optimizer --help       show this text
@@ -119,8 +126,9 @@ fn main() -> ExitCode {
             println!("{}", sysinfo::to_json(&scan));
             ExitCode::SUCCESS
         }
-        Some("--propose") => propose(&args[1..], false),
-        Some("--analyze") => propose(&args[1..], true),
+        Some("--propose") => propose(&args[1..], Mode::Optimize),
+        Some("--analyze") => propose(&args[1..], Mode::Session),
+        Some("--fix") => propose(&args[1..], Mode::Fix),
         Some("--log-stats") => log_stats(args.get(1)),
         Some("--achievements") => achievements(args.get(1)),
         Some("--path") => achievement_help(&args[1..], false),
@@ -148,6 +156,20 @@ fn main() -> ExitCode {
         Some("--help" | "-h") => {
             print!("{HELP}");
             ExitCode::SUCCESS
+        }
+        Some("--diagnose") => {
+            let wanted = args.get(1).and_then(|a| a.parse::<u32>().ok());
+            match steam::scan().games.into_iter().find(|game| Some(game.appid) == wanted) {
+                Some(game) => {
+                    let paths = steam::GamePaths::for_game(&game);
+                    print!("{}", diagnose::evidence(&game, &paths, None, None));
+                    ExitCode::SUCCESS
+                }
+                None => {
+                    eprintln!("usage: steam-optimizer --diagnose <appid>  (see --list for the ids)");
+                    ExitCode::from(2)
+                }
+            }
         }
         Some("--update") => match update::check() {
             Ok(None) => {
@@ -280,10 +302,18 @@ fn session_report(game: &steam::Game) -> Result<String, String> {
     }))
 }
 
+/// What `propose` asks the agent for.
+#[derive(Clone, Copy, PartialEq)]
+enum Mode {
+    Optimize,
+    Session,
+    Fix,
+}
+
 /// Run the agent without the window. Progress goes to stderr, the proposal
 /// to stdout. Nothing is applied. With `from_session` the proposal is based
 /// on the newest recorded MangoHud session.
-fn propose(args: &[String], from_session: bool) -> ExitCode {
+fn propose(args: &[String], mode: Mode) -> ExitCode {
     use agent::{CancelToken, LogKind, Request, Task};
 
     let Some(appid) = args.first().and_then(|a| a.parse::<u32>().ok()) else {
@@ -306,16 +336,19 @@ fn propose(args: &[String], from_session: bool) -> ExitCode {
         eprintln!("No installed game with appid {appid}. Try --list.");
         return ExitCode::FAILURE;
     };
-    let task = if from_session {
-        match session_report(game) {
+    let task = match mode {
+        Mode::Session => match session_report(game) {
             Ok(report) => Task::Monitor { report },
             Err(e) => {
                 eprintln!("{e}");
                 return ExitCode::FAILURE;
             }
+        },
+        Mode::Fix => {
+            let paths = steam::GamePaths::for_game(game);
+            Task::Fix { evidence: diagnose::evidence(game, &paths, None, None) }
         }
-    } else {
-        Task::Optimize
+        Mode::Optimize => Task::Optimize,
     };
     let Some(workdir) = paths::data_dir().map(|d| d.join("work").join(appid.to_string())) else {
         eprintln!("could not find a data directory (is HOME set?)");

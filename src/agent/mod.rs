@@ -37,6 +37,9 @@ pub enum Task {
     /// Propose the next round from a recorded play session. `report` is
     /// the text from `monitor::report`.
     Monitor { report: String },
+    /// The game does not start: find out why and propose the fix.
+    /// `evidence` is the text from `diagnose::evidence`.
+    Fix { evidence: String },
     /// Research how one achievement is earned.
     Guide { target: Brief },
     /// Plan the order to earn these locked achievements in.
@@ -80,7 +83,7 @@ impl Task {
     /// JSON Schema of the answer this task expects.
     fn schema(&self) -> String {
         match self {
-            Task::Optimize | Task::Monitor { .. } => proposal::schema(),
+            Task::Optimize | Task::Monitor { .. } | Task::Fix { .. } => proposal::schema(),
             Task::Guide { .. } => achieve::guide_schema(),
             Task::Path { .. } => achieve::route_schema(),
             Task::Check { .. } => achieve::check_schema(),
@@ -96,7 +99,7 @@ impl Task {
     /// Check the agent's JSON and turn it into this task's answer.
     fn parse(&self, value: serde_json::Value) -> Result<Answer, AgentError> {
         match self {
-            Task::Optimize | Task::Monitor { .. } => proposal::from_value(value).map(Answer::Plan),
+            Task::Optimize | Task::Monitor { .. } | Task::Fix { .. } => proposal::from_value(value).map(Answer::Plan),
             Task::Guide { .. } => achieve::guide_from(value).map(Answer::Guide),
             Task::Path { achievements } => achieve::route_from(value, achievements).map(Answer::Route),
             Task::Check { .. } => achieve::check_from(value).map(Answer::Check),
