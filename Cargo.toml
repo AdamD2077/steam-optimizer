@@ -1,6 +1,6 @@
 [package]
 name = "steam-optimizer"
-version = "0.2.7"
+version = "0.2.8"
 edition = "2021"
 rust-version = "1.95"
 description = "Personal tool: optimize installed Steam games for this PC with an AI agent"
@@ -28,6 +28,7 @@ flate2 = "1"
 # Heroic names its cached cover pictures by the SHA-256 of their address.
 sha2 = "0.10"
 ureq = { version = "2", default-features = false, features = ["tls"] }
+tungstenite = { version = "0.30.0", default-features = false, features = ["handshake"] }
 
 [dev-dependencies]
 tempfile = "3"

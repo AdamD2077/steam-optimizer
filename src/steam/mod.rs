@@ -5,6 +5,7 @@ pub mod achievements;
 pub mod anticheat;
 pub mod config;
 pub mod launch;
+pub mod remote;
 mod game_paths;
 pub mod vdf;
 

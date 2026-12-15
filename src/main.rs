@@ -63,6 +63,10 @@ USAGE:
     steam-optimizer --diagnose <appid>
                                  print what the app can find out about why
                                  a game does not start (no AI involved)
+    steam-optimizer --steam-live <appid>
+                                 ask the running Steam for a game's launch
+                                 options and build (changes nothing; needs
+                                 the Steam switch in Settings to be on)
     steam-optimizer --update     install the newest version from GitHub
     steam-optimizer --version    print the version
     steam-optimizer --help       show this text
@@ -168,6 +172,19 @@ fn main() -> ExitCode {
                 None => {
                     eprintln!("usage: steam-optimizer --diagnose <appid>  (see --list for the ids)");
                     ExitCode::from(2)
+                }
+            }
+        }
+        Some("--steam-live") => {
+            let appid = args.get(1).and_then(|a| a.parse::<u32>().ok()).unwrap_or(0);
+            match steam::remote::read(appid) {
+                Ok(text) => {
+                    println!("{text}");
+                    ExitCode::SUCCESS
+                }
+                Err(e) => {
+                    eprintln!("{e}");
+                    ExitCode::FAILURE
                 }
             }
         }

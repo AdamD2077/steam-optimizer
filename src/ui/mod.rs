@@ -236,6 +236,8 @@ pub struct App {
     /// from adding or removing it. Read from disk when Settings opens.
     shortcut: Option<bool>,
     shortcut_error: Option<String>,
+    /// Why the "save while Steam runs" switch could not be changed.
+    steam_switch_error: Option<String>,
     /// The Update card on the Settings page.
     update: settings_page::Update,
     /// "Steam" or "Heroic": the launcher last asked to close.
@@ -277,6 +279,7 @@ impl App {
             .unwrap_or(game::GameTab::Optimize);
         let backends = agent::available_backends();
         let saved = settings::load();
+        crate::steam::remote::set_enabled(saved.live_steam);
         // First run: nothing was ever chosen. People who already picked an
         // AI before this screen existed are not asked again.
         let setup_page = start.page.as_deref().and_then(|page| page.strip_prefix("setup"));
@@ -366,6 +369,7 @@ impl App {
             steam_error: None,
             shortcut: None,
             shortcut_error: None,
+            steam_switch_error: None,
             update: settings_page::Update::Idle,
             launcher_name: "Steam",
             installing: None,

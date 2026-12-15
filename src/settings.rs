@@ -26,6 +26,12 @@ pub struct Settings {
     pub manual_analysis: bool,
     /// The Proton build to prefer, by its name in the system scan.
     pub proton: Option<String>,
+    /// Save launch options and the Proton build through the running Steam
+    /// instead of asking to close it (see `steam::remote`).
+    pub live_steam: bool,
+    /// Steam folders where this app created the marker file that opens
+    /// Steam's remote control, so that switching off removes only its own.
+    pub live_steam_markers: BTreeSet<std::path::PathBuf>,
     /// The first-run setup screen has been finished or skipped.
     pub setup_done: bool,
     /// Where pinned achievements are shown over a running game.

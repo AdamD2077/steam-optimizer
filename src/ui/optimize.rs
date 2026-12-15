@@ -1000,7 +1000,7 @@ impl App {
                     ChangeKind::Proton => Setting::Proton(old),
                     ChangeKind::LaunchOptions | ChangeKind::File => Setting::LaunchOptions(old),
                 };
-                files.apply(change.appid, &setting).map_err(|e| e.to_string())
+                Files::Steam(files).apply(change.appid, &setting)
             }),
         };
         match result {

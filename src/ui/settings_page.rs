@@ -42,6 +42,7 @@ pub fn show(app: &mut App, ui: &mut Ui) {
                 ai(app, ui);
                 monitoring(app, ui);
                 pinned(app, ui);
+                steam(app, ui);
                 data(ui);
                 app_menu(app, ui);
                 version(app, ui);
@@ -408,6 +409,61 @@ fn app_menu(app: &mut App, ui: &mut Ui) {
         }
         if let Some(error) = &app.shortcut_error {
             ui.colored_label(theme::RED, error);
+        }
+    });
+}
+
+/// Saving launch options and the Proton build without closing Steam.
+fn steam(app: &mut App, ui: &mut Ui) {
+    use crate::steam::{config, remote};
+    if app.library.roots.is_empty() {
+        return;
+    }
+    theme::card(ui, |ui| {
+        ui.spacing_mut().item_spacing.y = 12.0;
+        caption(ui, "STEAM");
+        let mut on = app.settings.live_steam;
+        let changed = theme::toggle(ui, &mut on, "Save settings while Steam runs")
+            .on_hover_text(
+                "Launch options and the Proton build are saved through Steam itself, so it does \
+                 not have to be closed. This opens Steam's remote control on a local port: while \
+                 it is on, any program on this PC can control Steam's interface through it. It is \
+                 not reachable from the internet. Unofficial; a Steam update can break it, and the \
+                 app then asks to close Steam as before.",
+            )
+            .changed();
+        if changed {
+            let mut error = None;
+            for root in &app.library.roots {
+                let result = if on {
+                    remote::switch_on(&root.path).map(|created| {
+                        if created {
+                            app.settings.live_steam_markers.insert(root.path.clone());
+                        }
+                    })
+                } else if app.settings.live_steam_markers.remove(&root.path) {
+                    remote::switch_off(&root.path)
+                } else {
+                    // The file was there before; another tool may need it.
+                    Ok(())
+                };
+                error = error.or(result.err());
+            }
+            app.settings.live_steam = on && error.is_none();
+            remote::set_enabled(app.settings.live_steam);
+            settings::save(&app.settings);
+            app.steam_switch_error = error;
+        }
+        if let Some(error) = &app.steam_switch_error {
+            ui.colored_label(theme::RED, error);
+        } else if app.settings.live_steam {
+            if remote::ready() {
+                theme::badge(ui, "Connected", theme::GREEN);
+            } else if config::is_running() {
+                ui.label(RichText::new("Restart Steam once to switch it on").color(theme::AMBER));
+            } else {
+                ui.weak("Switches on when Steam starts");
+            }
         }
     });
 }

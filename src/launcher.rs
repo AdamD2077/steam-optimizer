@@ -7,6 +7,7 @@ use std::time::Duration;
 
 use crate::heroic_settings;
 use crate::steam::config::{self, Setting};
+use crate::steam::remote;
 use crate::steam::SteamRoot;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -27,15 +28,22 @@ impl Files {
     /// Current (launch options, build) for a game.
     pub fn current(&self, appid: u32) -> Result<(Option<String>, Option<String>), String> {
         match self {
-            Files::Steam(files) => files.current(appid).map_err(|e| e.to_string()),
+            Files::Steam(files) => {
+                let mut current = files.current(appid).map_err(|e| e.to_string())?;
+                // What was saved through the running Steam is newer than its file.
+                remote::overlay(appid, config::is_running(), &mut current);
+                Ok(current)
+            }
             Files::Heroic(files) => files.current(),
         }
     }
 
-    /// Write one setting. Refuses while the launcher is running, because it
-    /// would overwrite the file with its in-memory copy.
+    /// Write one setting. A running launcher would overwrite the file with
+    /// its in-memory copy, so this refuses then, unless Steam can be told
+    /// to make the change itself.
     pub fn apply(&self, appid: u32, setting: &Setting) -> Result<(), String> {
         match self {
+            Files::Steam(_) if config::is_running() && remote::ready() => remote::apply(appid, setting),
             Files::Steam(files) => files.apply(appid, setting).map_err(|e| e.to_string()),
             Files::Heroic(files) => files.apply(setting),
         }
@@ -64,9 +72,10 @@ impl Files {
         }
     }
 
+    /// Is the launcher running in a way that stops settings being saved?
     pub fn is_running(&self) -> bool {
         match self {
-            Files::Steam(_) => config::is_running(),
+            Files::Steam(_) => config::is_running() && !remote::ready(),
             Files::Heroic(_) => heroic_settings::is_running(),
         }
     }
