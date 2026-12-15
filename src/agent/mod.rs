@@ -199,6 +199,9 @@ pub enum AgentError {
         status: String,
         stderr: String,
     },
+    /// The AI tool itself said why it stopped (not logged in, usage limit).
+    #[error("{0}")]
+    Refused(String),
     #[error("the agent finished without returning a proposal{}", stderr_suffix(.0))]
     NoProposal(String),
     #[error("the agent's proposal was not in the expected format: {0}")]

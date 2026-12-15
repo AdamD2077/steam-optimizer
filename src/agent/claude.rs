@@ -106,10 +106,40 @@ impl Backend for ClaudeCode {
         log(LogLine::new(LogKind::Info, "Starting Claude Code in the sandbox…"));
 
         let mut stream = Stream::default();
-        let stderr = cli::run(&invocation, cancel, &mut |line| {
-            stream.line(line).into_iter().for_each(&mut *log);
-        })?;
+        let mut said = Vec::new();
+        let outcome = cli::run(&invocation, cancel, &mut |line| {
+            for line in stream.line(line) {
+                said.push(line.text.clone());
+                log(line);
+            }
+        });
+        let stderr = match outcome {
+            Ok(stderr) => stderr,
+            // The exit status says nothing; what Claude Code said does.
+            Err(AgentError::Failed { stderr, .. }) => {
+                let reason = stream.error.take().or_else(|| said.pop()).unwrap_or_default();
+                return Err(match explain(&format!("{reason}\n{stderr}")) {
+                    Some(plain) => AgentError::Refused(plain.to_owned()),
+                    None if !reason.is_empty() => AgentError::Refused(format!("Claude Code stopped: {reason}")),
+                    None => AgentError::Failed { program: "Claude Code".to_owned(), status: "it stopped early".to_owned(), stderr },
+                });
+            }
+            Err(other) => return Err(other),
+        };
         request.task.parse(stream.finish(&stderr)?)
+    }
+}
+
+/// A plain sentence for the failures a user can fix themselves.
+fn explain(output: &str) -> Option<&'static str> {
+    let text = output.to_lowercase();
+    let has = |needles: &[&str]| needles.iter().any(|needle| text.contains(needle));
+    if has(&["failed to authenticate", "not logged in", "auth login", "/login", "invalid api key", "oauth token"]) {
+        Some("Claude Code is not logged in. Run `claude auth login` in a terminal, then try again.")
+    } else if has(&["usage limit", "rate limit", "limit reached"]) {
+        Some("Your Claude usage limit is reached. Try again later, or pick another AI in AI settings.")
+    } else {
+        None
     }
 }
 
@@ -336,5 +366,18 @@ mod tests {
         assert_eq!(args[args.len() - 2..], ["--add-dir".to_owned(), install.display().to_string()]);
         assert_eq!(inv.cwd, request.workdir);
         assert!(inv.stdin.contains("3. BALANCED:"));
+    }
+}
+
+#[cfg(test)]
+mod explain_tests {
+    use super::explain;
+
+    #[test]
+    fn a_lapsed_login_is_named_with_the_command_that_fixes_it() {
+        let said = "Failed to authenticate: this login reached its time limit. Run `claude auth login`";
+        assert!(explain(said).is_some_and(|plain| plain.contains("claude auth login")));
+        assert!(explain("Usage limit reached").is_some_and(|plain| plain.contains("usage limit")));
+        assert_eq!(explain("something else broke"), None);
     }
 }
