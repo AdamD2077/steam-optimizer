@@ -1,6 +1,6 @@
 [package]
 name = "steam-optimizer"
-version = "0.2.1"
+version = "0.2.2"
 edition = "2021"
 rust-version = "1.95"
 description = "Personal tool: optimize installed Steam games for this PC with an AI agent"

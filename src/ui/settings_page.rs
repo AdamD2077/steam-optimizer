@@ -288,6 +288,24 @@ fn version(app: &mut App, ui: &mut Ui) {
             Update::Checking(rx)
         };
         match &app.update {
+            Update::Idle | Update::Failed(_) if update::replaced() => {
+                ui.horizontal(|ui| {
+                    theme::badge(ui, "Restart needed", theme::AMBER);
+                    let clicked = ui
+                        .add(theme::primary("Restart"))
+                        .on_hover_text(
+                            "The program's file changed while the app was open. \
+                             Restarting starts the one that is there now.",
+                        )
+                        .clicked();
+                    if clicked {
+                        match update::restart() {
+                            Ok(()) => ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close),
+                            Err(e) => next = Some(Update::Failed(e)),
+                        }
+                    }
+                });
+            }
             Update::Idle => {
                 if check(ui, "Check for updates") {
                     next = Some(start_check(ui));

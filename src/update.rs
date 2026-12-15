@@ -119,6 +119,12 @@ fn program() -> Result<(PathBuf, bool), String> {
     Ok((real, replaced))
 }
 
+/// Has the program's file been swapped for another one while this one
+/// was running? The window then shows the old version until a restart.
+pub fn replaced() -> bool {
+    matches!(program(), Ok((_, true)))
+}
+
 /// Where the program is on disk, for a menu entry that starts it.
 pub fn program_path() -> Result<PathBuf, String> {
     program().map(|(path, _)| path)

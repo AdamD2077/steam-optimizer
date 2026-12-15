@@ -6,11 +6,10 @@ use std::path::{Path, PathBuf};
 
 use crate::paths::{self, APP_NAME};
 
-const ICON: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256">
-<rect width="256" height="256" rx="56" fill="#111116"/>
-<rect x="8" y="8" width="240" height="240" rx="48" fill="none" stroke="#33333D" stroke-width="4"/>
-<path d="M92 70v116l100-58z" fill="#A78BFA"/>
-<path d="M60 96v64" stroke="#C4B5FD" stroke-width="14" stroke-linecap="round"/>
+const ICON: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128">
+  <rect width="128" height="128" rx="28" fill="#111116"/>
+  <path d="M30 92 L52 60 L68 76 L98 36" fill="none" stroke="#A78BFA" stroke-width="12" stroke-linecap="round" stroke-linejoin="round"/>
+  <circle cx="98" cy="36" r="10" fill="#C4B5FD"/>
 </svg>
 "##;
 
