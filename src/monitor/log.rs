@@ -116,19 +116,34 @@ fn frametimes_ms(fps: &[f64], frametime: Option<&Column>) -> Vec<f64> {
         .collect()
 }
 
+#[cfg(test)]
 pub fn parse(text: &str) -> Result<Stats, MonitorError> {
-    let mut lines = text.lines();
-    let header: Vec<&str> = lines
-        .by_ref()
-        .map(|line| line.split(',').map(str::trim).collect::<Vec<_>>())
-        .find(|fields| fields.first() == Some(&"fps") && fields.len() > 1)
-        .ok_or(MonitorError::NotALog)?;
+    parse_reader(text.as_bytes())
+}
 
-    let mut columns: Vec<Option<Column>> = header
-        .iter()
-        .map(|name| WANTED.contains(name).then(Vec::new))
-        .collect();
-    for line in lines {
+/// Summarise a log read line by line, so a session of several hours (a
+/// file of hundreds of MB) never has to be held in memory as text.
+pub fn parse_reader(mut reader: impl std::io::BufRead) -> Result<Stats, MonitorError> {
+    let mut header: Vec<String> = Vec::new();
+    let mut columns: Vec<Option<Column>> = Vec::new();
+    let mut raw = Vec::new();
+    loop {
+        raw.clear();
+        // A read error ends the log where it happened, like a torn file.
+        if !matches!(reader.read_until(b'\n', &mut raw), Ok(n) if n > 0) {
+            break;
+        }
+        // A game that crashed can leave bytes that are not text.
+        let line = String::from_utf8_lossy(&raw);
+        let line = line.trim_end_matches(['\n', '\r']);
+        if header.is_empty() {
+            let fields: Vec<&str> = line.split(',').map(str::trim).collect();
+            if fields.first() == Some(&"fps") && fields.len() > 1 {
+                columns = fields.iter().map(|name| WANTED.contains(name).then(Vec::new)).collect();
+                header = fields.into_iter().map(str::to_owned).collect();
+            }
+            continue;
+        }
         // A torn or foreign line (a crash mid-write) is skipped.
         if line.split(',').count() != header.len() {
             continue;
@@ -139,8 +154,11 @@ pub fn parse(text: &str) -> Result<Stats, MonitorError> {
             }
         }
     }
+    if header.is_empty() {
+        return Err(MonitorError::NotALog);
+    }
     let column = |name: &str| {
-        let index = header.iter().position(|h| *h == name)?;
+        let index = header.iter().position(|h| h == name)?;
         columns[index].as_ref()
     };
     let fps = column("fps").ok_or(MonitorError::NotALog)?;

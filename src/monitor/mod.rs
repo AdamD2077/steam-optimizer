@@ -13,13 +13,17 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::UNIX_EPOCH;
 
-pub use log::{parse, Stats};
+#[cfg(test)]
+pub use log::parse;
+pub use log::Stats;
 
 use crate::backup::Change;
 use crate::{fmt, paths};
 
 /// Larger logs are refused rather than read into memory.
-const MAX_LOG_BYTES: u64 = 64 * 1024 * 1024;
+/// A guard against a file that is not a session log at all. A long session
+/// at a high frame rate writes about 75 MB an hour.
+const MAX_LOG_BYTES: u64 = 2 * 1024 * 1024 * 1024;
 
 /// How the app's own logging variable starts. `read_cfg` keeps the user's
 /// MangoHud config file in effect alongside the logging options.
@@ -163,12 +167,12 @@ pub fn read_stats(file: &LogFile) -> Result<Stats, MonitorError> {
     if file.bytes > MAX_LOG_BYTES {
         return Err(MonitorError::TooLarge);
     }
-    let bytes = fs::read(&file.path).map_err(|e| MonitorError::Read {
+    let opened = fs::File::open(&file.path).map_err(|e| MonitorError::Read {
         path: file.path.display().to_string(),
         message: e.to_string(),
     })?;
-    // A game that crashed can leave a torn last line; do not fail on it.
-    parse(&String::from_utf8_lossy(&bytes))
+    // A game that crashed can leave a torn last line; the parser skips it.
+    log::parse_reader(std::io::BufReader::with_capacity(1 << 20, opened))
 }
 
 /// What the agent is told about a recorded session.
