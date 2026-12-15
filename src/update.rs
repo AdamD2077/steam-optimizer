@@ -105,15 +105,26 @@ pub fn check() -> Result<Option<Release>, String> {
     parse(&json, current())
 }
 
-/// The running program's own file.
-fn program() -> Result<PathBuf, String> {
+/// The running program's own file. `replaced` is true when that file has
+/// been swapped for another one since this program started (Linux then
+/// reports the path with " (deleted)" at the end).
+fn program() -> Result<(PathBuf, bool), String> {
     let exe = std::env::current_exe().map_err(|e| format!("Could not find the running program: {e}"))?;
-    fs::canonicalize(&exe).map_err(|e| format!("{}: {e}", exe.display()))
+    let (exe, replaced) = match exe.to_string_lossy().strip_suffix(" (deleted)") {
+        Some(path) if !exe.exists() => (PathBuf::from(path), true),
+        _ => (exe, false),
+    };
+    let real = fs::canonicalize(&exe)
+        .map_err(|_| "The program's file is gone. Start the app again from where it is installed.".to_owned())?;
+    Ok((real, replaced))
 }
 
 /// Download `release` and put it in place of the running program.
 pub fn install(release: &Release) -> Result<(), String> {
-    let exe = program()?;
+    let (exe, replaced) = program()?;
+    if replaced {
+        return Err("The program was replaced while it was running. Restart the app, then check again.".to_owned());
+    }
     let fresh = exe.with_extension("new");
     let result = download(release, &fresh)
         .and_then(|()| starts(&fresh, &release.version))
@@ -194,7 +205,7 @@ fn swap(exe: &Path, fresh: &Path) -> Result<(), String> {
 /// Start the (new) program again, detached from this one.
 pub fn restart() -> Result<(), String> {
     use std::os::unix::process::CommandExt;
-    let exe = program()?;
+    let (exe, _) = program()?;
     Command::new(&exe)
         .stdin(Stdio::null())
         .process_group(0)
