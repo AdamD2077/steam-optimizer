@@ -614,7 +614,7 @@ pub(super) fn view(app: &mut App, ui: &mut Ui, game: &Game, list: &Achievements)
 fn detail(app: &mut App, ui: &mut Ui, game: &Game, number: usize, stop: &Stop, item: &Achievement) {
     let frame = egui::Frame::new()
         .fill(theme::PANEL)
-        .stroke(Stroke::new(1.0, theme::ACCENT_LIGHT))
+        .stroke(Stroke::new(1.0, theme::LINE_STRONG))
         .corner_radius(CornerRadius::same(14))
         .inner_margin(egui::Margin::symmetric(20, 16))
         .show(ui, |ui| {
@@ -653,7 +653,7 @@ fn detail(app: &mut App, ui: &mut Ui, game: &Game, number: usize, stop: &Stop, i
                         .wrap(),
                     );
                     if !stop.note.is_empty() {
-                        ui.add(egui::Label::new(RichText::new(&stop.note).color(theme::ACCENT_LIGHT)).wrap());
+                        ui.add(egui::Label::new(RichText::new(&stop.note).color(theme::TEXT)).wrap());
                     }
                 });
             });
@@ -698,8 +698,13 @@ fn header(app: &App, ui: &mut Ui, route: &Route, items: &BTreeMap<&str, &Achieve
         .filter(|item| !item.unlocked() && !route.stops.iter().any(|stop| stop.id == item.id))
         .count();
     ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 14.0;
         ui.label(RichText::new(facts.join(" · ")).font(theme::mono(12.0)).color(theme::MUTED))
             .on_hover_text("Times are the AI's estimate");
+        if missing > 0 {
+            ui.label(RichText::new(format!("{missing} NOT ON THIS PATH")).font(theme::mono(12.0)).color(theme::AMBER))
+                .on_hover_text("Locked achievements the path leaves out. Rebuild to add them.");
+        }
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             let can = app.path.job.is_none() && unavailable(app).is_none();
             rebuild = ui
@@ -712,15 +717,18 @@ fn header(app: &App, ui: &mut Ui, route: &Route, items: &BTreeMap<&str, &Achieve
         });
     });
     if !route.summary.is_empty() {
-        // One line; the whole plan is a hover away.
-        ui.add(egui::Label::new(RichText::new(&route.summary).color(theme::MUTED)).truncate())
-            .on_hover_ui(|ui| {
-                ui.set_max_width(460.0);
-                ui.label(&route.summary);
-            });
-    }
-    if missing > 0 {
-        ui.label(RichText::new(format!("{missing} NOT ON THIS PATH · REBUILD TO ADD")).font(theme::mono(12.0)).color(theme::AMBER));
+        // Two lines at most; the whole plan is a hover away.
+        let mut job = egui::text::LayoutJob::simple(
+            route.summary.clone(),
+            theme::body(14.5),
+            theme::MUTED,
+            ui.available_width(),
+        );
+        job.wrap.max_rows = 2;
+        ui.label(job).on_hover_ui(|ui| {
+            ui.set_max_width(460.0);
+            ui.label(&route.summary);
+        });
     }
     rebuild
 }
@@ -742,7 +750,7 @@ fn graph(
     );
     let next = next_stop(route, items).map(|stop| stop.id.as_str());
     let mut clicked = None;
-    egui::ScrollArea::horizontal()
+    let scrolled = egui::ScrollArea::horizontal()
         .id_salt(("path_graph", appid))
         .scroll_source(ScrollSource::ALL)
         .auto_shrink([false, true])
@@ -769,11 +777,12 @@ fn graph(
                 }
                 let is_next = next == Some(stop.id.as_str());
                 if app.path.is_open(&stop.id) {
-                    // The selected card: a light ring around it.
+                    // The selected card: a white ring, so it is not taken
+                    // for the violet "next" card.
                     ui.painter().rect_stroke(
-                        rect.expand(3.0),
-                        CornerRadius::same(15),
-                        Stroke::new(2.0, theme::ACCENT_LIGHT),
+                        rect.expand(4.0),
+                        CornerRadius::same(16),
+                        Stroke::new(2.0, theme::TEXT),
                         StrokeKind::Inside,
                     );
                 }
@@ -782,6 +791,13 @@ fn graph(
                 }
             }
         });
+    // More to the right: the edge fades out instead of cutting cards off.
+    let view = scrolled.inner_rect;
+    if scrolled.state.clamped_offset().x + view.width() < scrolled.content_size.x - 1.0 {
+        let edge = Rect::from_min_max(egui::pos2(view.right() - 56.0, view.top()), view.max);
+        let clear = Color32::from_rgba_unmultiplied(8, 8, 11, 0);
+        super::home::gradient(&ui.painter_at(view), edge, [clear, theme::BACKGROUND, theme::BACKGROUND, clear]);
+    }
     clicked
 }
 

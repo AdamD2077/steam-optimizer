@@ -400,7 +400,8 @@ pub(super) fn one_line(ui: &Ui, text: &str, font: egui::FontId, color: Color32, 
 
 fn banner(app: &App, ui: &mut Ui, game: &Game) {
     let info = app.info(game.appid);
-    let tint = app.tint(game.appid);
+    // Deepened, so the title reads on any artwork.
+    let tint = super::home::hero_tint(app.tint(game.appid));
     let width = ui.available_width();
     let height = (ui.ctx().content_rect().height() * 0.30).clamp(200.0, 300.0);
     let (rect, _) = ui.allocate_exact_size(egui::vec2(width, height), Sense::hover());

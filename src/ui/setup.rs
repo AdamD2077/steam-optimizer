@@ -596,7 +596,13 @@ pub fn show(app: &mut App, ui: &mut Ui) {
             ui.add_space(side);
             ui.vertical(|ui| {
                 ui.set_width(width);
-                ui.add_space((ui.ctx().content_rect().height() * 0.08).max(28.0));
+                // In the middle of the window, a little above centre. The
+                // step's height is the one measured on the frame before.
+                let height_id = egui::Id::unique(("setup_height", step));
+                let known = ui.ctx().data(|data| data.get_temp::<f32>(height_id)).unwrap_or(560.0);
+                let free = ui.ctx().content_rect().height() - known;
+                ui.add_space((free * 0.42).max(28.0));
+                let started = ui.cursor().top();
                 stepper(ui, step);
                 ui.add_space(14.0);
                 let (title, about) = match step {
@@ -652,6 +658,8 @@ pub fn show(app: &mut App, ui: &mut Ui) {
                         }
                     });
                 });
+                let height = ui.cursor().top() - started;
+                ui.ctx().data_mut(|data| data.insert_temp(height_id, height));
                 ui.add_space(32.0);
             });
         });

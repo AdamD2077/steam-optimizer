@@ -142,6 +142,8 @@ pub fn show(app: &mut App, ui: &mut Ui) {
         });
         ui.with_layout(egui::Layout::right_to_left(Align::Max), |ui| {
             ui.spacing_mut().item_spacing.x = 12.0;
+            // The same right edge as the grid below.
+            ui.add_space(24.0);
             reload = super::home::big_button(ui, "Reload", theme::RAISED, theme::TEXT, 44.0, 20.0, 14.0)
                 .on_hover_text("Read the Steam and Heroic libraries again (F5)")
                 .clicked();

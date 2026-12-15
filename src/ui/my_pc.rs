@@ -11,6 +11,8 @@ use crate::sysinfo::{self, SystemScan, Tool};
 
 const UNKNOWN: &str = "not detected";
 const MAX_WIDTH: f32 = 1180.0;
+/// The least height of the System and Tools cards, so they end level.
+const SIDE_BY_SIDE: f32 = 184.0;
 
 fn caption(ui: &mut Ui, text: &str) {
     ui.label(RichText::new(text).font(theme::mono(12.0)).color(theme::MUTED));
@@ -122,7 +124,7 @@ fn header(app: &mut App, ui: &mut Ui) -> bool {
 pub(super) fn tile(ui: &mut Ui, width: f32, label: &str, value: &str, detail: &str) {
     ui.allocate_ui_with_layout(egui::vec2(width, 0.0), Layout::top_down(Align::LEFT), |ui| {
         theme::card(ui, |ui| {
-            ui.set_min_height(92.0);
+            ui.set_min_height(80.0);
             ui.spacing_mut().item_spacing.y = 8.0;
             caption(ui, label);
             ui.add(
@@ -263,6 +265,8 @@ fn sections(ui: &mut Ui, scan: &SystemScan, installing: Option<Package>, proton:
         ui.spacing_mut().item_spacing.y = 0.0;
         theme::heading(ui, "System");
         theme::card(ui, |ui| {
+            // As tall as the Tools card beside it.
+            ui.set_min_height(SIDE_BY_SIDE);
             ui.spacing_mut().item_spacing.y = 11.0;
             fact(ui, "Distro", &or_unknown(&scan.distro));
             fact(ui, "Kernel", &or_unknown(&scan.kernel));
@@ -294,6 +298,7 @@ fn sections(ui: &mut Ui, scan: &SystemScan, installing: Option<Package>, proton:
         ui.spacing_mut().item_spacing.y = 0.0;
         theme::heading(ui, "Tools");
         theme::card(ui, |ui| {
+            ui.set_min_height(SIDE_BY_SIDE);
             ui.spacing_mut().item_spacing.y = 5.0;
             for (package, tool, what) in [
                 (Package::MangoHud, &scan.tools.mangohud, "Records sessions"),

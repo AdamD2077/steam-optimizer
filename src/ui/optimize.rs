@@ -1665,97 +1665,78 @@ enum Chart<'a> {
 /// Five bars from Max performance to Max quality. Returns the level whose
 /// bar was clicked.
 fn level_chart(ui: &mut Ui, chart: Chart<'_>) -> Option<usize> {
-    const BARS: f32 = 112.0;
-    const NUMBER: f32 = 24.0;
-    const LABEL: f32 = 26.0;
-    const GAP: f32 = 10.0;
-    const GUTTER: f32 = 46.0;
-    const GHOST: [f32; 5] = [1.0, 0.86, 0.72, 0.6, 0.5];
+    // One control, five segments: the level's name and the frame rate it
+    // should give. The one in use is filled.
+    const HEIGHT: f32 = 68.0;
+    const PAD: f32 = 4.0;
 
     let width = ui.available_width();
-    let (rect, _) = ui.allocate_exact_size(egui::vec2(width, NUMBER + BARS + LABEL), Sense::hover());
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(width, HEIGHT), Sense::hover());
+    ui.painter().rect_filled(rect, CornerRadius::same(12), theme::BACKGROUND);
+    ui.painter().rect_stroke(rect, CornerRadius::same(12), Stroke::new(1.0, theme::LINE), egui::StrokeKind::Inside);
     let count = LEVELS.len();
-    let column = (width - GUTTER - GAP * (count - 1) as f32) / count as f32;
-    let base = rect.top() + NUMBER + BARS;
-    let top = match &chart {
-        Chart::Plan { fps, now, .. } => fps
-            .iter()
-            .flatten()
-            .chain(now.iter())
-            .map(|f| f.avg)
-            .max()
-            .unwrap_or(0)
-            .max(1) as f32,
-        Chart::Ghost { .. } => 1.0,
-    };
-    let height = |share: f32| 14.0 + (BARS - 14.0) * share.clamp(0.0, 1.0);
+    let inner = rect.shrink(PAD);
+    let column = inner.width() / count as f32;
     let time = ui.input(|i| i.time) as f32;
     let mut clicked = None;
 
-    if let Chart::Plan { now: Some(now), .. } = &chart {
-        // A dashed line at the frame rate the game runs at today, behind
-        // the bars' numbers.
-        let y = base - height(now.avg as f32 / top);
-        let right = rect.right() - GUTTER + 4.0;
-        let stroke = Stroke::new(1.0, theme::TEXT.gamma_multiply(0.55));
-        let line = [egui::pos2(rect.left(), y), egui::pos2(right, y)];
-        ui.painter().extend(egui::Shape::dashed_line(&line, stroke, 5.0, 5.0));
-        let galley = ui.painter().layout_no_wrap("NOW".to_owned(), theme::mono(12.0), theme::MUTED);
-        let at = egui::pos2(right + 6.0, y - galley.size().y / 2.0);
-        ui.painter().galley(at, galley, theme::MUTED);
-    }
-
     for (index, name) in LEVELS.iter().enumerate() {
-        let left = rect.left() + (column + GAP) * index as f32;
-        let slot = Rect::from_min_max(egui::pos2(left, rect.top()), egui::pos2(left + column, rect.bottom()));
-        let (share, number, fill, strong) = match &chart {
-            Chart::Plan { selected, fps, .. } => {
+        let left = inner.left() + column * index as f32;
+        let slot = Rect::from_min_max(egui::pos2(left, inner.top()), egui::pos2(left + column, inner.bottom()));
+        let (number, fill, strong) = match &chart {
+            Chart::Plan { selected, fps, now } => {
                 let response = ui
                     .interact(slot, ui.scope_id().with(("level", index)), Sense::click())
-                    .on_hover_cursor(egui::CursorIcon::PointingHand)
-                    .on_hover_text("Left and Right arrow keys move it too");
+                    .on_hover_cursor(egui::CursorIcon::PointingHand);
+                let value = fps.get(index).copied().flatten();
+                let response = match (value, now) {
+                    (Some(value), Some(now)) => response.on_hover_text(format!(
+                        "About {} FPS; the game runs at {} now.\nLeft and Right arrow keys move it too",
+                        value.avg, now.avg
+                    )),
+                    _ => response.on_hover_text("Left and Right arrow keys move it too"),
+                };
                 if response.clicked() && index != *selected {
                     clicked = Some(index);
                 }
-                let value = fps.get(index).copied().flatten();
                 let fill = if index == *selected {
-                    theme::ACCENT
+                    Some(theme::ACCENT)
                 } else if response.hovered() {
-                    theme::LINE_STRONG
+                    Some(theme::RAISED)
                 } else {
-                    theme::RAISED
+                    None
                 };
-                (
-                    value.map_or(0.5, |f| f.avg as f32 / top),
-                    Some(value.map_or_else(|| "–".to_owned(), |f| f.avg.to_string())),
-                    fill,
-                    index == *selected,
-                )
+                (Some(value.map_or_else(|| "–".to_owned(), |f| f.avg.to_string())), fill, index == *selected)
             }
             Chart::Ghost { working } => {
                 let glow = if *working { 0.5 + 0.5 * (time * 3.0 - index as f32 * 0.7).sin() } else { 0.0 };
-                (GHOST[index.min(GHOST.len() - 1)], None, theme::mix(theme::RAISED, theme::ACCENT, glow * 0.55), false)
+                (None, Some(theme::mix(theme::PANEL, theme::ACCENT, glow * 0.45)), false)
             }
         };
-        let bar = Rect::from_min_max(egui::pos2(left, base - height(share)), egui::pos2(left + column, base));
         let painter = ui.painter();
-        painter.rect_filled(bar, CornerRadius::same(8), fill);
-        if let Some(number) = number {
-            let color = if strong { theme::TEXT } else { theme::MUTED };
-            let galley = painter.layout_no_wrap(number, theme::mono(14.0), color);
-            let at = egui::pos2(bar.center().x - galley.size().x / 2.0, bar.top() - galley.size().y - 4.0);
-            let backing = Rect::from_min_size(at, galley.size()).expand2(egui::vec2(5.0, 1.0));
-            painter.rect_filled(backing, CornerRadius::same(4), theme::PANEL);
-            painter.galley(at, galley, color);
+        if let Some(fill) = fill {
+            painter.rect_filled(slot.shrink2(egui::vec2(1.0, 0.0)), CornerRadius::same(9), fill);
         }
-        let (font, color) = if strong {
-            (theme::semibold(13.0), theme::TEXT)
+        let (name_font, name_color, number_color) = if strong {
+            (theme::semibold(13.0), theme::ON_ACCENT, theme::ON_ACCENT)
         } else {
-            (theme::body(13.0), theme::MUTED)
+            (theme::body(13.0), theme::MUTED, theme::TEXT)
         };
-        let galley = painter.layout_no_wrap((*name).to_owned(), font, color);
-        let at = egui::pos2(bar.center().x - galley.size().x / 2.0, base + 9.0);
-        painter.with_clip_rect(slot.expand2(egui::vec2(GAP / 2.0, 0.0))).galley(at, galley, color);
+        let label = painter.layout_no_wrap((*name).to_owned(), name_font, name_color);
+        let clip = slot.shrink2(egui::vec2(4.0, 0.0));
+        match number {
+            Some(number) => {
+                let figure = painter.layout_no_wrap(number, theme::mono(18.0), number_color);
+                let at = egui::pos2(slot.center().x - figure.size().x / 2.0, slot.top() + 9.0);
+                painter.galley(at, figure, number_color);
+                let at = egui::pos2(slot.center().x - label.size().x / 2.0, slot.bottom() - label.size().y - 9.0);
+                painter.with_clip_rect(clip).galley(at, label, name_color);
+            }
+            None => {
+                let at = slot.center() - label.size() / 2.0;
+                painter.with_clip_rect(clip).galley(at, label, name_color);
+            }
+        }
     }
 
     if let Chart::Ghost { working: true } = chart {
