@@ -32,6 +32,8 @@ pub struct Settings {
     /// Steam folders where this app created the marker file that opens
     /// Steam's remote control, so that switching off removes only its own.
     pub live_steam_markers: BTreeSet<std::path::PathBuf>,
+    /// Keep the local model's runs off the web (see `agent::web`).
+    pub local_offline: bool,
     /// The first-run setup screen has been finished or skipped.
     pub setup_done: bool,
     /// Where pinned achievements are shown over a running game.

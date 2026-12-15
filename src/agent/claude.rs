@@ -71,7 +71,7 @@ impl ClaudeCode {
             program: self.program.clone(),
             args,
             cwd: request.workdir.clone(),
-            stdin: prompt::build(request),
+            stdin: prompt::build_for(request, prompt::Flavor::Claude),
         }
     }
 }

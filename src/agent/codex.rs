@@ -61,7 +61,7 @@ impl Codex {
             program: self.program.clone(),
             args,
             cwd: workdir.clone(),
-            stdin: prompt::build(request),
+            stdin: prompt::build_for(request, prompt::Flavor::Codex),
         }
     }
 }

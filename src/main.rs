@@ -63,6 +63,9 @@ USAGE:
     steam-optimizer --diagnose <appid>
                                  print what the app can find out about why
                                  a game does not start (no AI involved)
+    steam-optimizer --web-research <appid>
+                                 print what the app finds on the web for a
+                                 local model's run on that game
     steam-optimizer --steam-live <appid>
                                  ask the running Steam for a game's launch
                                  options and build (changes nothing; needs
@@ -174,6 +177,16 @@ fn main() -> ExitCode {
                     ExitCode::from(2)
                 }
             }
+        }
+        Some("--web-research") => {
+            let wanted = args.get(1).and_then(|a| a.parse::<u32>().ok());
+            let Some(game) = steam::scan().games.into_iter().find(|game| Some(game.appid) == wanted) else {
+                eprintln!("usage: steam-optimizer --web-research <appid>");
+                return ExitCode::from(2);
+            };
+            let pages = agent::web::research_for(&game.name, Some(game.appid), &mut |line| eprintln!("{line}"));
+            print!("{}", agent::web::section(&pages));
+            ExitCode::SUCCESS
         }
         Some("--steam-live") => {
             let appid = args.get(1).and_then(|a| a.parse::<u32>().ok()).unwrap_or(0);

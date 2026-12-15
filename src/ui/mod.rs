@@ -280,6 +280,7 @@ impl App {
         let backends = agent::available_backends();
         let saved = settings::load();
         crate::steam::remote::set_enabled(saved.live_steam);
+        agent::web::set_enabled(!saved.local_offline);
         // First run: nothing was ever chosen. People who already picked an
         // AI before this screen existed are not asked again.
         let setup_page = start.page.as_deref().and_then(|page| page.strip_prefix("setup"));

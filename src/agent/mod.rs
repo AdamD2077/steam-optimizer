@@ -13,6 +13,7 @@ mod codex;
 pub mod ollama;
 mod prompt;
 mod proposal;
+pub mod web;
 
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -304,7 +305,7 @@ pub const KNOWN: [Known; 3] = [
         label: ollama::LABEL,
         what: "Local model on this PC",
         missing: "Start Ollama and pull a model.",
-        note: "Private · no web search · weaker advice",
+        note: "Runs on this PC · weaker advice",
     },
 ];
 

@@ -1470,13 +1470,14 @@ fn page_header(app: &mut App, ui: &mut Ui, game: &Game, own: Option<&mut Session
             if enabled && apply.clicked() {
                 app.pending_action = Some(Action::Apply);
             }
-            let again = big_button(ui, "Run again", theme::RAISED, theme::TEXT, 52.0, 24.0, 15.0)
+            // The two side actions stay quiet next to Apply.
+            let again = big_button(ui, "Run again", theme::PANEL, theme::MUTED, 40.0, 18.0, 14.0)
                 .on_hover_text("Ask the AI again; this plan is replaced");
             if again.clicked() && app.scan.is_some() {
                 app.wants_start = Some(game.appid);
                 app.wants_fix = false;
             }
-            let fix = big_button(ui, "Won't start?", theme::RAISED, theme::TEXT, 52.0, 24.0, 15.0)
+            let fix = big_button(ui, "Won't start?", theme::PANEL, theme::MUTED, 40.0, 18.0, 14.0)
                 .on_hover_text(FIX_HINT);
             if fix.clicked() && app.scan.is_some() {
                 app.wants_start = Some(game.appid);

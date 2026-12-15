@@ -11,6 +11,10 @@ pub enum Tweak {
     GameMode,
     /// Proton swaps the game's FSR 3.1 for FSR 4.
     Fsr4,
+    /// Proton swaps the game's DLSS files for the newest ones.
+    Dlss,
+    /// Proton swaps the game's XeSS files for the newest ones.
+    Xess,
     /// Proton's Wayland driver instead of XWayland.
     Wayland,
     /// HDR output; needs the Wayland driver.
@@ -18,12 +22,29 @@ pub enum Tweak {
 }
 
 impl Tweak {
-    pub const ALL: [Tweak; 4] = [Tweak::GameMode, Tweak::Fsr4, Tweak::Wayland, Tweak::Hdr];
+    pub const ALL: [Tweak; 6] =
+        [Tweak::GameMode, Tweak::Fsr4, Tweak::Dlss, Tweak::Xess, Tweak::Wayland, Tweak::Hdr];
+
+    /// Does the switch do anything on this PC? `vendors` are the graphics
+    /// cards' makers as the system scan names them, `wayland` whether the
+    /// desktop session is a Wayland one.
+    pub fn fits(self, vendors: &[&str], wayland: bool) -> bool {
+        let has = |vendor: &str| vendors.contains(&vendor);
+        match self {
+            Tweak::GameMode => true,
+            Tweak::Fsr4 => has("AMD"),
+            Tweak::Dlss => has("Nvidia"),
+            Tweak::Xess => has("Intel"),
+            Tweak::Wayland | Tweak::Hdr => wayland,
+        }
+    }
 
     pub fn label(self) -> &'static str {
         match self {
             Tweak::GameMode => "GameMode",
             Tweak::Fsr4 => "FSR 4 upgrade",
+            Tweak::Dlss => "DLSS upgrade",
+            Tweak::Xess => "XeSS upgrade",
             Tweak::Wayland => "Wayland",
             Tweak::Hdr => "HDR",
         }
@@ -33,6 +54,8 @@ impl Tweak {
         match self {
             Tweak::GameMode => "Keeps the processor at full speed while the game runs",
             Tweak::Fsr4 => "Games with FSR 3.1 use FSR 4 instead. Needs GE-Proton or Proton-CachyOS",
+            Tweak::Dlss => "Games with DLSS use its newest version. Needs GE-Proton or Proton-CachyOS",
+            Tweak::Xess => "Games with XeSS use its newest version. Needs GE-Proton or Proton-CachyOS",
             Tweak::Wayland => "Proton's Wayland driver. Needs a recent Proton; some games misbehave",
             Tweak::Hdr => "HDR output. Turns on Wayland too",
         }
@@ -47,6 +70,8 @@ impl Tweak {
         match self {
             Tweak::GameMode => None,
             Tweak::Fsr4 => Some("PROTON_FSR4_UPGRADE="),
+            Tweak::Dlss => Some("PROTON_DLSS_UPGRADE="),
+            Tweak::Xess => Some("PROTON_XESS_UPGRADE="),
             Tweak::Wayland => Some("PROTON_ENABLE_WAYLAND="),
             Tweak::Hdr => Some("PROTON_ENABLE_HDR="),
         }
@@ -104,6 +129,19 @@ fn is_listed(options: &str, tweak: Tweak) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn switches_are_offered_for_the_hardware_that_can_use_them() {
+        let offered = |vendors: &[&str], wayland| -> Vec<&str> {
+            Tweak::ALL.into_iter().filter(|t| t.fits(vendors, wayland)).map(Tweak::label).collect()
+        };
+        assert_eq!(offered(&["AMD"], true), ["GameMode", "FSR 4 upgrade", "Wayland", "HDR"]);
+        assert_eq!(offered(&["Nvidia"], false), ["GameMode", "DLSS upgrade"]);
+        // A laptop with an Intel chip and an Nvidia card gets both.
+        assert_eq!(offered(&["Intel", "Nvidia"], true), ["GameMode", "DLSS upgrade", "XeSS upgrade", "Wayland", "HDR"]);
+        assert_eq!(set("", Tweak::Dlss, true), "PROTON_DLSS_UPGRADE=1 %command%");
+        assert_eq!(set("", Tweak::Xess, true), "PROTON_XESS_UPGRADE=1 %command%");
+    }
 
     #[test]
     fn variables_go_in_front_and_come_out_again() {

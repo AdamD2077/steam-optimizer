@@ -144,6 +144,22 @@ fn ai(app: &mut App, ui: &mut Ui) {
                 .on_hover_text("\"Default\" lets the tool choose. For a local model it is the largest one that fits a common graphics card.");
             });
         }
+        if app.backends.iter().any(|backend| backend.label() == agent::ollama::LABEL) {
+            let mut web = !app.settings.local_offline;
+            let changed = theme::toggle(ui, &mut web, "Local model: search the web")
+                .on_hover_text(
+                    "A local model cannot search by itself, so the app does it: it reads the game's \
+                     PCGamingWiki page, searches DuckDuckGo, and hands a few pages to the model. Only \
+                     the game's name and Steam id (and an achievement's name) leave this PC. Off keeps local \
+                     runs fully offline.",
+                )
+                .changed();
+            if changed {
+                app.settings.local_offline = !web;
+                agent::web::set_enabled(web);
+                settings::save(&app.settings);
+            }
+        }
         if ui
             .add_enabled(!running, egui::Button::new("Look for AI tools again"))
             .on_hover_text("Check again which AI tools are installed, for example after starting Ollama")

@@ -54,8 +54,6 @@ pub enum Action {
     Refresh,
     /// Start an agent round from the session at this index.
     Analyze(usize),
-    /// Have the AI read every session when it ends, or not.
-    AutoAnalyze(bool),
 }
 
 impl App {
@@ -233,10 +231,6 @@ impl App {
             }
             Action::CancelPrompt => self.monitor_prompt = None,
             Action::Refresh => self.reload_monitor(game.appid),
-            Action::AutoAnalyze(on) => {
-                self.settings.manual_analysis = !on;
-                crate::settings::save(&self.settings);
-            }
             Action::Analyze(index) => {
                 self.analyze_session(game, index, ctx);
                 if let Some(info) = self.info.get_mut(&game.appid) {
@@ -353,6 +347,8 @@ pub fn panel(app: &mut App, ui: &mut Ui, game: &Game, finding: Option<&str>, run
                 ui.colored_label(theme::RED, error);
             }
             Ok(options) => {
+                divider(ui);
+                ui.label(RichText::new("RECORDING").font(theme::mono(12.0)).color(theme::MUTED));
                 if can_record(game) {
                     let mut on = monitor::is_enabled(options.as_deref().unwrap_or_default());
                     let switch = ui
@@ -378,47 +374,46 @@ pub fn panel(app: &mut App, ui: &mut Ui, game: &Game, finding: Option<&str>, run
                             action = Some(Action::Set(Launch::Hud(show)));
                         }
                     }
-                    let mut auto = !app.settings.manual_analysis;
-                    let analysis = theme::toggle(ui, &mut auto, "AI analysis after each session")
-                        .on_hover_text(
-                            "When a recorded session of a minute or more ends, the AI reads it and \
-                             proposes fixes. Nothing is applied until you review them and press Apply.",
-                        );
-                    if analysis.changed() {
-                        action = Some(Action::AutoAnalyze(auto));
-                    }
                 } else {
                     no_recording(ui);
                 }
                 // Switches for how the launcher starts the game.
                 let current = options.as_deref().unwrap_or_default();
                 let gamemode = app.scan.as_ref().is_some_and(|scan| scan.tools.gamemode.installed);
-                ui.add_space(2.0);
-                ui.label(RichText::new("LAUNCH").font(theme::mono(12.0)).color(theme::MUTED));
+                divider(ui);
+                let caption = ui.add(
+                    egui::Label::new(RichText::new("LAUNCH").font(theme::mono(12.0)).color(theme::MUTED))
+                        .sense(egui::Sense::click()),
+                );
+                if !current.is_empty() {
+                    // The full line is one hover away; a click copies it.
+                    let caption = caption
+                        .on_hover_cursor(egui::CursorIcon::PointingHand)
+                        .on_hover_text(format!("{current}\n\nClick to copy"));
+                    if caption.clicked() {
+                        ui.ctx().copy_text(current.to_owned());
+                    }
+                }
+                // Only what this PC can use. Until the scan is in, nothing is
+                // ruled out; a switch that is on always shows, so it can be
+                // turned off.
+                let vendors: Option<Vec<&str>> =
+                    app.scan.as_ref().map(|scan| scan.gpus.iter().map(|gpu| gpu.vendor.as_str()).collect());
+                let wayland = app.scan.as_ref().is_none_or(|scan| scan.session.session_type.as_deref() == Some("wayland"));
                 for tweak in Tweak::ALL {
                     if (tweak.needs_proton() && game.is_native()) || (tweak == Tweak::GameMode && !gamemode) {
                         continue;
                     }
                     let mut on = launch::is_on(current, tweak);
+                    if !on && vendors.as_ref().is_some_and(|vendors| !tweak.fits(vendors, wayland)) {
+                        continue;
+                    }
                     let switch = ui
                         .add_enabled_ui(!busy, |ui| theme::toggle(ui, &mut on, tweak.label()))
                         .inner
                         .on_hover_text(tweak.hint());
                     if switch.changed() {
                         action = Some(Action::Set(Launch::Tweak(tweak, on)));
-                    }
-                }
-                if !current.is_empty() {
-                    let line = ui
-                        .add(
-                            egui::Label::new(RichText::new(current).font(theme::mono(11.0)).color(theme::MUTED))
-                                .truncate()
-                                .sense(egui::Sense::click()),
-                        )
-                        .on_hover_cursor(egui::CursorIcon::PointingHand)
-                        .on_hover_text(format!("{current}\n\nClick to copy"));
-                    if line.clicked() {
-                        ui.ctx().copy_text(current.to_owned());
                     }
                 }
             }
@@ -455,6 +450,12 @@ pub fn notices(app: &mut App, ui: &mut Ui, game: &Game) {
     if let Some(error) = &app.monitor_error {
         theme::notice(ui, theme::RED, |ui| ui.colored_label(theme::RED, error));
     }
+}
+
+/// A thin line between the parts of the panel.
+fn divider(ui: &mut Ui) {
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 1.0), egui::Sense::hover());
+    ui.painter().hline(rect.x_range(), rect.center().y, egui::Stroke::new(1.0, theme::LINE));
 }
 
 /// A flat line where the frame-time graph will be.

@@ -4,7 +4,105 @@ use std::fmt::Write as _;
 
 use super::{Request, Task};
 
+/// Which AI the instructions are for. The task is the same for all; what
+/// differs is the tools each one has and how it is best told to use them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Flavor {
+    /// No tools at all (a local model): the task alone.
+    Plain,
+    /// Claude Code: file and web tools, no shell.
+    Claude,
+    /// Codex (ChatGPT): a read-only shell and web search.
+    Codex,
+}
+
 pub fn build(request: &Request) -> String {
+    build_for(request, Flavor::Plain)
+}
+
+/// The instructions for one AI: the task, then how to use its own tools.
+pub fn build_for(request: &Request, flavor: Flavor) -> String {
+    let mut p = core(request);
+    p.push_str(&tools(request, flavor));
+    p
+}
+
+/// How this AI should go about the work with the tools it has.
+fn tools(request: &Request, flavor: Flavor) -> String {
+    let web_only = request.task.web_only();
+    let saves = request.task.save_check();
+    let mut p = String::new();
+    match flavor {
+        Flavor::Plain => return p,
+        Flavor::Claude => {
+            p.push_str("\n## Your tools\n");
+            if !web_only {
+                p.push_str(if saves {
+                    "- Read opens the save copies named above; Grep finds a word in them. Read a large \
+                     file in parts instead of all at once.\n"
+                } else {
+                    "- Find settings files with Glob inside the game's folders (patterns such as \
+                     `**/*.ini`, `**/*.cfg`, `**/*.json`, `**/*.xml`, `**/GameUserSettings.ini`), \
+                     narrow down with Grep for words like resolution, shadow, vsync or quality, then \
+                     Read every file you are going to cite. Text you quote in \"text\" or \
+                     \"match_text\" must come from a Read in this run, not from memory.\n"
+                });
+            }
+            if !saves {
+                p.push_str(
+                    "- WebSearch finds reports and guides; WebFetch opens them. A search result's \
+                     summary is not a source: open the two or three most relevant pages before you \
+                     rely on them.\n",
+                );
+            }
+            p.push_str(
+                "- Send lookups that do not depend on each other in the same turn (several searches, \
+                 several files); they run in parallel and the run finishes sooner.\n\
+                 - There is no shell and you do not need one. Nothing can be run or written.\n\
+                 - Nobody can answer a question during the run. Decide for yourself, note real \
+                 doubts in the answer's own fields, and finish the whole task. Your reply is the \
+                 structured answer only.\n",
+            );
+        }
+        Flavor::Codex => {
+            p.push_str("\n## Your tools\n");
+            if !web_only {
+                p.push_str(if saves {
+                    "- You have a read-only shell. Look into the save copies named above with \
+                     `rg -n -i '<word>' '<file>'` and print a part with `sed -n '1,120p' '<file>'`. \
+                     Never print a whole large file.\n"
+                } else {
+                    "- You have a read-only shell. List settings files with \
+                     `rg --files -g '*.ini' -g '*.cfg' -g '*.json' -g '*.xml' '<folder>'` (use `find` \
+                     if rg is missing), find keys with `rg -n -i 'resolution|shadow|vsync|quality' \
+                     '<file>'`, and print what you will cite with `sed -n '1,160p' '<file>'`. Text you \
+                     quote in \"text\" or \"match_text\" must come from such a command in this run, \
+                     not from memory.\n\
+                     - Quote every path: game folders have spaces in their names. Cap what a command \
+                     prints (`| head -c 20000`); a dumped binary or a huge log wastes the run.\n\
+                     - Do not write, move or delete anything and do not start the game; the sandbox \
+                     refuses writes anyway.\n"
+                });
+            }
+            if !saves {
+                p.push_str(
+                    "- Use web search for reports and guides, and open the two or three most relevant \
+                     pages before you rely on them.\n",
+                );
+            }
+            p.push_str(
+                "- Nobody reads anything until the end and nobody can answer a question. Do not stop \
+                 to ask, to confirm a plan or to report progress: keep working until the answer is \
+                 complete.\n\
+                 - Your last message is the JSON object alone: no code fence, no text before or \
+                 after it.\n",
+            );
+        }
+    }
+    p
+}
+
+fn core(request: &Request) -> String {
     if request.task.web_only() || request.task.save_check() {
         return super::achieve::prompt(request);
     }
@@ -161,12 +259,14 @@ Every level object is complete on its own: the app applies one level, never a mi
 - "summary": one or two sentences on this level's approach.
 - "proton": {"value", "reason"} or null. "value" must be exactly the "name" of one of the Proton builds in the system scan. Use null to keep the current build, or if the game runs natively.
 - "launch_options": {"value", "reason"} or null. "value" is the complete Steam launch options string. If it wraps the game (environment variables, gamemoderun, mangohud, gamescope) it must contain %command%. Only use tools the system scan lists as installed. Use null if no launch options are needed.
-  Decide these four switches for this specific game and put the ones you turn on in "value", saying in "reason" which you chose and why:
+  Decide these switches for this specific game and put the ones you turn on in "value", saying in "reason" which you chose and why:
   `gamemoderun` in front of %command% (only if GameMode is installed; on for most games);
   `PROTON_FSR4_UPGRADE=1` (only with an AMD Radeon RX 9000 card or newer, a GE-Proton, Proton-CachyOS or Proton-EM build, and a game that ships FSR 3.1);
+  `PROTON_DLSS_UPGRADE=1` (only with an Nvidia RTX card on Nvidia's own driver, a GE-Proton or Proton-CachyOS build, and a game that ships DLSS);
+  `PROTON_XESS_UPGRADE=1` (only with a GE-Proton or Proton-CachyOS build and a game whose XeSS you turn on; mostly for Intel Arc cards);
   `PROTON_ENABLE_WAYLAND=1` (only on a Wayland session with a recent Proton build, and only if reports for this game show no problems with it);
   `PROTON_ENABLE_HDR=1` (needs PROTON_ENABLE_WAYLAND=1 too; only if the game supports HDR and it is already in the current launch options, because the scan cannot tell whether the display has HDR turned on; otherwise mention it in "warnings" as something the user can switch on).
-  The three PROTON_ variables do nothing for a native game; leave them out there. Keep anything else in the current launch options that still makes sense.
+  The PROTON_ variables do nothing for a native game; leave them out there. Choose the upscaler that belongs to the card in the system scan: DLSS on Nvidia RTX, FSR on AMD, XeSS on Intel Arc, and FSR or XeSS on anything else. If the scan lists two graphics cards (a laptop with an integrated chip and a separate card), the game must run on the separate one: say in "warnings" how to check it, and only add an offload variable (such as `__NV_PRIME_RENDER_OFFLOAD=1 __GLX_VENDOR_LIBRARY_NAME=nvidia` for Nvidia, or `DRI_PRIME=1` for Mesa drivers) when reports show the game picks the wrong one. Keep anything else in the current launch options that still makes sense.
 - "config_edits": changes to text config files that are NOT a choice among the values of a setting listed in "settings": adding a key, a fix for a bug, a new file such as dxvk.conf. Never repeat a setting from "settings" here; its value for this level is given by its "levels". Often this list is empty. One entry per change:
   - "file": absolute path, inside one of the game's folders above.
   - "key": the setting's name, as the user would recognise it.
@@ -192,6 +292,16 @@ Keep it short; the user reads this on one screen and wants to decide quickly:
 - "match_text" and an option's "text" must reproduce the file's whitespace exactly; tabs and spaces are not interchangeable.
 
 Every "reason" is one short, plain sentence that says why this value suits this PC. If a level needs no change, give it empty lists and nulls and say so in its "summary".
+
+## Before you answer
+Check the answer against this list and fix what fails; the app rejects an answer that breaks one of these.
+- "levels" has exactly five entries, each complete on its own, and no level closer to quality has a higher frame rate than one closer to performance.
+- Every "file" is inside one of the game's folders listed above.
+- Every "match_text", and the "text" of every setting's current option, was copied from a file you read in this run and occurs exactly once in that file.
+- Every "proton" value is exactly a "name" from the system scan.
+- Launch options that wrap the game contain %command% exactly once and use only tools the scan lists as installed.
+- No setting appears in both "settings" and "config_edits".
+- "sources" lists only pages you opened.
 "#,
     );
     p
@@ -269,11 +379,11 @@ Do not put MANGOHUD_CONFIG or the mangohud wrapper in "launch_options"; the app 
 "#;
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::steam::GamePaths;
 
-    pub(super) fn request() -> Request {
+    pub(crate) fn request() -> Request {
         Request {
             appid: 504230,
             game_name: "Celeste".into(),
@@ -363,5 +473,32 @@ mod fix_tests {
         assert!(prompt.contains("all five levels are identical"));
         assert!(!prompt.contains("MAX PERFORMANCE"));
         assert!(!prompt.contains("Frame rate target"));
+    }
+}
+
+#[cfg(test)]
+mod flavor_tests {
+    use super::*;
+
+    #[test]
+    fn each_ai_is_told_about_its_own_tools_only() {
+        let request = super::tests::request();
+        let plain = build(&request);
+        let claude = build_for(&request, Flavor::Claude);
+        let codex = build_for(&request, Flavor::Codex);
+        // The task itself is the same text for all three.
+        assert!(claude.starts_with(&plain) && codex.starts_with(&plain));
+        assert!(plain.contains("## Before you answer") && !plain.contains("## Your tools"));
+        assert!(claude.contains("Glob") && claude.contains("WebFetch") && !claude.contains("rg --files"));
+        assert!(codex.contains("rg --files") && codex.contains("no code fence") && !codex.contains("Glob"));
+    }
+
+    #[test]
+    fn a_web_only_task_gets_no_file_instructions() {
+        let mut request = super::tests::request();
+        request.task = Task::Path { achievements: Vec::new() };
+        let claude = build_for(&request, Flavor::Claude);
+        assert!(claude.contains("WebSearch") && !claude.contains("Glob"));
+        assert!(!build_for(&request, Flavor::Codex).contains("rg --files"));
     }
 }

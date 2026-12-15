@@ -2,8 +2,10 @@
 //!
 //! Unlike the CLI backends the model gets no tools at all. The app reads
 //! the game's settings files itself, from the game's own folders only, and
-//! puts them in the prompt; the model answers once, as JSON. There is no
-//! web search, and nothing leaves this PC: the address is always loopback.
+//! puts them in the prompt; the model answers once, as JSON. The model is
+//! only ever reached on this PC: the address is always loopback. Unless
+//! the user switched it off, the app also searches the web for the run and
+//! adds what it read (see `web`); only the game's name leaves the PC then.
 
 use std::fs;
 use std::io::{BufRead, BufReader};
@@ -13,7 +15,7 @@ use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
 
-use super::{proposal, prompt, AgentError, Answer, Backend, CancelToken, LogKind, LogLine, Request, Task};
+use super::{proposal, prompt, web, AgentError, Answer, Backend, CancelToken, LogKind, LogLine, Request, Task};
 use crate::backup;
 use crate::steam::GamePaths;
 
@@ -122,7 +124,7 @@ fn score(path: &Path) -> usize {
 /// The game's likely settings files, with their contents. Only regular
 /// files inside the game's own folders are read: links are never followed,
 /// so nothing outside those folders can be reached.
-fn gather(paths: &GamePaths) -> Vec<(PathBuf, String)> {
+fn gather(paths: &GamePaths, max_chars: usize) -> Vec<(PathBuf, String)> {
     let mut roots: Vec<PathBuf> = vec![paths.install_dir.clone()];
     // Of a Proton prefix only the Windows user's files: the rest is Windows itself.
     roots.extend(paths.compatdata.iter().flat_map(|prefix| crate::steam::windows_users(prefix)));
@@ -168,7 +170,7 @@ fn gather(paths: &GamePaths) -> Vec<(PathBuf, String)> {
         }
         // Not text: not a settings file after all.
         let Ok(text) = fs::read_to_string(&path) else { continue };
-        if text.contains('\0') || total + text.len() > MAX_TOTAL_CHARS {
+        if text.contains('\0') || total + text.len() > max_chars {
             continue;
         }
         total += text.len();
@@ -178,11 +180,21 @@ fn gather(paths: &GamePaths) -> Vec<(PathBuf, String)> {
 }
 
 /// What a local run adds to the usual instructions.
-fn local_notes(request: &Request, files: &[(PathBuf, String)]) -> String {
-    let mut p = String::from(
+fn local_notes(request: &Request, files: &[(PathBuf, String)], pages: &[web::Page]) -> String {
+    let online = !pages.is_empty();
+    let mut p = if online {
+        web::section(pages)
+    } else {
+        String::new()
+    };
+    p.push_str(if online {
+        "\n## How this run works\nYou cannot search the web or open files yourself in this run; \
+         ignore any step above that says to. The app did both for you. Work from the web pages \
+         above, from what you know about this game and its engine"
+    } else {
         "\n## This run is offline\nYou cannot search the web or open files in this run; ignore \
-         any step above that says to. Work from what you know about this game and its engine",
-    );
+         any step above that says to. Work from what you know about this game and its engine"
+    });
     if request.task.save_check() {
         p.push_str(
             ". The save files are given in full below; read them there. If you do not know \
@@ -194,16 +206,22 @@ fn local_notes(request: &Request, files: &[(PathBuf, String)]) -> String {
     if request.task.web_only() {
         p.push_str(
             ". If you are not sure how something is earned, say so plainly instead of \
-             inventing details. Leave \"sources\" empty.\n",
+             inventing details.",
         );
+        p.push_str(if online { "\n" } else { " Leave \"sources\" empty.\n" });
         return p;
     }
     p.push_str(
         " and from the settings files below. Only list \"settings\" and \"config_edits\" for \
-         these files, with every \"text\" and \"match_text\" copied exactly from what is shown. Leave \"sources\" empty, and \
-         add the warning \"Not checked against the web: a local model wrote this\" to every \
-         level.\n\n## The game's settings files\n",
+         these files, with every \"text\" and \"match_text\" copied exactly from what is shown.",
     );
+    p.push_str(if online {
+        " Add the warning \"A local model wrote this from a few web pages\" to every level."
+    } else {
+        " Leave \"sources\" empty, and add the warning \"Not checked against the web: a local \
+         model wrote this\" to every level."
+    });
+    p.push_str("\n\n## The game's settings files\n");
     if files.is_empty() {
         p.push_str(
             "No settings file was found. Use \"manual_settings\" for in-game settings and \
@@ -255,7 +273,27 @@ impl Backend for Ollama {
             })?,
         };
         let reads_settings = !request.task.web_only() && !request.task.save_check();
-        let files = if reads_settings { gather(&request.paths) } else { Vec::new() };
+        // The app does the searching a local model cannot do itself.
+        let pages = if web::enabled() {
+            let found = web::research(
+                request,
+                &mut |line| log(LogLine::new(LogKind::Tool, line)),
+                &|| cancel.is_cancelled(),
+            );
+            if found.is_empty() {
+                log(LogLine::new(LogKind::Info, "Nothing usable found on the web; going on without it."));
+            }
+            found
+        } else {
+            Vec::new()
+        };
+        if cancel.is_cancelled() {
+            return Err(AgentError::Cancelled);
+        }
+        // Web pages take room in the model's small context.
+        let web_chars: usize = pages.iter().map(|page| page.text.len()).sum();
+        let room = MAX_TOTAL_CHARS.saturating_sub(web_chars);
+        let files = if reads_settings { gather(&request.paths, room) } else { Vec::new() };
         let saves = save_texts(request)?;
         if reads_settings {
             let names: Vec<String> = files
@@ -270,10 +308,10 @@ impl Backend for Ollama {
                 },
             ));
         }
-        let content = format!("{}{}{saves}", prompt::build(request), local_notes(request, &files));
+        let content = format!("{}{}{saves}", prompt::build(request), local_notes(request, &files, &pages));
         log(LogLine::new(
             LogKind::Info,
-            format!("Asking {model} on this PC. No web search; loading the model can take a minute…"),
+            format!("Asking {model} on this PC. Loading the model can take a minute…"),
         ));
 
         let schema: Value = serde_json::from_str(&request.task.schema())
@@ -481,7 +519,7 @@ mod tests {
         std::os::unix::fs::symlink(&outside, game.join("config_link")).expect("link");
 
         let paths = GamePaths { install_dir: game.clone(), ..GamePaths::default() };
-        let files = gather(&paths);
+        let files = gather(&paths, MAX_TOTAL_CHARS);
         let _ = fs::remove_dir_all(&dir);
         let names: Vec<_> = files.iter().map(|(path, _)| path.clone()).collect();
         // The game's own extension counts; programs, .NET configs and links do not.
