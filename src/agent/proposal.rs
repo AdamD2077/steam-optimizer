@@ -46,7 +46,7 @@ pub struct Plan {
 /// Every option carries the exact text the settings file holds when that
 /// value is set. Going from one value to another is then an ordinary
 /// [`ConfigEdit`]: the current option's text is replaced by the chosen one's.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Default, Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct GameSetting {
     /// As the game's own menu shows it.
     pub name: String,

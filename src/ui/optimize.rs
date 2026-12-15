@@ -381,6 +381,19 @@ fn same_edit(change: &Change, edit: &ConfigEdit) -> bool {
             || fs::canonicalize(&edit.file).is_ok_and(|p| p == change.file))
 }
 
+/// A plan without a graphics menu (a "Won't start?" fix has none) keeps
+/// the menu of the plan it replaces. The old levels' values are dropped, so
+/// the new plan changes none of these settings by itself.
+fn keep_menu(plan: &mut Plan, old: Option<Plan>) {
+    if !plan.settings.is_empty() {
+        return;
+    }
+    plan.settings = old.map(|old| old.settings).unwrap_or_default();
+    for setting in &mut plan.settings {
+        setting.levels.clear();
+    }
+}
+
 fn proposal_file(appid: u32) -> Option<PathBuf> {
     Some(paths::data_dir()?.join("proposals").join(format!("{appid}.json")))
 }
@@ -630,7 +643,8 @@ impl App {
         let Some(result) = finished else { return };
         let appid = session.appid;
         match result {
-            Ok(plan) => {
+            Ok(mut plan) => {
+                keep_menu(&mut plan, load_plan(appid));
                 save_plan(appid, &plan);
                 session.log.push(LogLine::new(LogKind::Info, "Proposal ready."));
                 let finding = Some(plan.finding.clone()).filter(|finding| !finding.is_empty());
@@ -1772,6 +1786,17 @@ fn level_ui(app: &mut App, ui: &mut Ui, level: usize, plan: Option<&Plan>, revie
 /// value this review would set, changeable one by one.
 fn menu_ui(app: &mut App, ui: &mut Ui, plan: &Plan, level: usize, review: &Review) {
     if review.menu.is_empty() {
+        theme::card(ui, |ui| {
+            ui.spacing_mut().item_spacing.y = 8.0;
+            caption(ui, "GRAPHICS SETTINGS");
+            ui.label(RichText::new("No settings file found for this game").color(theme::TEXT))
+                .on_hover_text(
+                    "The list is read from the game's own settings file. Most games only write \
+                     that file after they have run once and a graphics setting was changed. \
+                     A weak local AI model can also miss it; Claude or ChatGPT find it more often.",
+                );
+            ui.weak("Start the game once, change one graphics setting, then press Run again.");
+        });
         return;
     }
     // Sections in the order they first appear, each with its settings.
@@ -2540,6 +2565,25 @@ pub type UndoErrors = BTreeMap<u64, (String, bool)>;
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_plan_without_a_menu_keeps_the_old_menu_but_not_its_values() {
+        let setting = GameSetting {
+            name: "Shadows".to_owned(),
+            levels: vec!["Low".to_owned(); 5],
+            ..GameSetting::default()
+        };
+        let old = Plan { settings: vec![setting.clone()], ..Plan::default() };
+        let mut fix = Plan::default();
+        keep_menu(&mut fix, Some(old.clone()));
+        assert_eq!(fix.settings.len(), 1);
+        assert!(fix.settings[0].levels.is_empty());
+
+        // A plan with its own menu is left alone.
+        let mut fresh = Plan { settings: vec![setting.clone()], ..Plan::default() };
+        keep_menu(&mut fresh, Some(Plan::default()));
+        assert_eq!(fresh.settings, [setting]);
+    }
+
     use super::*;
 
     #[test]
