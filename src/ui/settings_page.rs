@@ -7,7 +7,7 @@ use std::sync::mpsc::{self, Receiver, TryRecvError};
 
 use super::{open_folder, optimize, theme, App};
 use crate::update::{self, Release};
-use crate::{agent, paths, settings};
+use crate::{agent, paths, settings, shortcut};
 
 /// Where the Update card stands.
 pub enum Update {
@@ -43,6 +43,7 @@ pub fn show(app: &mut App, ui: &mut Ui) {
                 monitoring(app, ui);
                 pinned(app, ui);
                 data(ui);
+                app_menu(app, ui);
                 version(app, ui);
                 ui.add_space(32.0);
             });
@@ -355,4 +356,40 @@ fn version(app: &mut App, ui: &mut Ui) {
     if let Some(next) = next {
         app.update = next;
     }
+}
+
+/// Put the app in the desktop's app menu, or take it out again.
+fn app_menu(app: &mut App, ui: &mut Ui) {
+    let installed = *app.shortcut.get_or_insert_with(shortcut::is_installed);
+    theme::card(ui, |ui| {
+        ui.spacing_mut().item_spacing.y = 12.0;
+        caption(ui, "APP MENU");
+        let result = ui
+            .horizontal(|ui| {
+                if installed {
+                    theme::badge(ui, "In the app menu", theme::GREEN);
+                    ui.button("Remove")
+                        .on_hover_text("Deletes the menu entry and its icon. The app itself stays.")
+                        .clicked()
+                        .then(shortcut::remove)
+                } else {
+                    ui.add(theme::primary("Add to app menu"))
+                        .on_hover_text(
+                            "Adds Steam Optimizer to your desktop's app menu, starting it from where \
+                             it is now. If you move the program, add it again.",
+                        )
+                        .clicked()
+                        .then(shortcut::install)
+                }
+            })
+            .inner;
+        if let Some(result) = result {
+            app.shortcut_error = result.err();
+            // Read the state back from disk.
+            app.shortcut = None;
+        }
+        if let Some(error) = &app.shortcut_error {
+            ui.colored_label(theme::RED, error);
+        }
+    });
 }

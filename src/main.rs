@@ -18,6 +18,7 @@ mod sandbox;
 mod savefile;
 mod saves;
 mod settings;
+mod shortcut;
 mod steam;
 mod sysinfo;
 mod ui;

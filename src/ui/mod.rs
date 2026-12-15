@@ -230,6 +230,10 @@ pub struct App {
     monitor_error: Option<String>,
     steam_closed_by_app: bool,
     steam_error: Option<String>,
+    /// Whether the app is in the desktop's app menu, and the last error
+    /// from adding or removing it. Read from disk when Settings opens.
+    shortcut: Option<bool>,
+    shortcut_error: Option<String>,
     /// The Update card on the Settings page.
     update: settings_page::Update,
     /// "Steam" or "Heroic": the launcher last asked to close.
@@ -357,6 +361,8 @@ impl App {
             monitor_error: None,
             steam_closed_by_app: false,
             steam_error: None,
+            shortcut: None,
+            shortcut_error: None,
             update: settings_page::Update::Idle,
             launcher_name: "Steam",
             installing: None,

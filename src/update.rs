@@ -119,6 +119,11 @@ fn program() -> Result<(PathBuf, bool), String> {
     Ok((real, replaced))
 }
 
+/// Where the program is on disk, for a menu entry that starts it.
+pub fn program_path() -> Result<PathBuf, String> {
+    program().map(|(path, _)| path)
+}
+
 /// Download `release` and put it in place of the running program.
 pub fn install(release: &Release) -> Result<(), String> {
     let (exe, replaced) = program()?;
