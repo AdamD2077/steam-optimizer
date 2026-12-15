@@ -94,7 +94,8 @@ pub fn apply(ctx: &egui::Context) {
             (TextStyle::Monospace, mono(13.0)),
         ]);
         style.spacing.item_spacing = egui::vec2(10.0, 8.0);
-        style.spacing.button_padding = egui::vec2(12.0, 6.0);
+        style.spacing.button_padding = egui::vec2(14.0, 7.0);
+        style.spacing.interact_size.y = 32.0;
 
         let visuals = &mut style.visuals;
         *visuals = egui::Visuals::dark();
@@ -150,17 +151,28 @@ fn frame(fill: Color32, edge: Color32) -> Frame {
         .fill(fill)
         .stroke(Stroke::new(1.0, edge))
         .corner_radius(CornerRadius::same(14))
-        .inner_margin(Margin::same(18))
+        .inner_margin(Margin::same(20))
+}
+
+/// What lifts a panel off the page: a soft shadow under it.
+fn lift() -> egui::Shadow {
+    egui::Shadow { offset: [0, 8], blur: 24, spread: 0, color: Color32::from_black_alpha(110) }
+}
+
+/// A faint light along a panel's top edge, as if lit from above.
+fn top_light(ui: &Ui, rect: egui::Rect) {
+    let y = rect.top() + 1.0;
+    ui.painter().hline((rect.left() + 14.0)..=(rect.right() - 14.0), y, Stroke::new(1.0, LINE_STRONG));
 }
 
 /// A panel that groups one topic. Takes the full width on offer.
 pub fn card<R>(ui: &mut Ui, add_contents: impl FnOnce(&mut Ui) -> R) -> R {
-    frame(CARD, CARD_EDGE)
-        .show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            add_contents(ui)
-        })
-        .inner
+    let shown = frame(CARD, CARD_EDGE).shadow(lift()).show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        add_contents(ui)
+    });
+    top_light(ui, shown.response.rect);
+    shown.inner
 }
 
 /// A card that stands out: a warning, an error, or a question.
@@ -328,9 +340,9 @@ pub fn chip(ui: &mut Ui, text: &str, selected: bool) -> egui::Response {
 
 /// The heading over a group of settings or facts.
 pub fn heading(ui: &mut Ui, text: &str) {
-    ui.add_space(22.0);
-    ui.label(RichText::new(text).font(semibold(13.0)).color(MUTED));
-    ui.add_space(4.0);
+    ui.add_space(24.0);
+    ui.label(RichText::new(text.to_uppercase()).font(mono(12.0)).color(MUTED));
+    ui.add_space(8.0);
 }
 
 /// A thin line across the space on offer.
@@ -341,17 +353,19 @@ pub fn hairline(ui: &mut Ui) {
 
 /// A card holding a list of rows, one thing per row.
 pub fn list<R>(ui: &mut Ui, add_contents: impl FnOnce(&mut Ui, &mut Rows) -> R) -> R {
-    Frame::new()
+    let shown = Frame::new()
         .fill(CARD)
         .stroke(Stroke::new(1.0, CARD_EDGE))
         .corner_radius(CornerRadius::same(14))
         .inner_margin(Margin::symmetric(20, 4))
+        .shadow(lift())
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.spacing_mut().item_spacing.y = 0.0;
             add_contents(ui, &mut Rows(0))
-        })
-        .inner
+        });
+    top_light(ui, shown.response.rect);
+    shown.inner
 }
 
 /// The rows of a `list`: a name and a short note on the left, the control

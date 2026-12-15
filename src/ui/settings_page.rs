@@ -71,8 +71,6 @@ fn backend_row(ui: &mut Ui, known: &agent::Known, found: bool, picked: bool, usa
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             if !found {
                 ui.label(RichText::new("Not installed").font(theme::body(13.5)).color(theme::MUTED));
-            } else if picked {
-                theme::status(ui, "In use", theme::ACCENT_LIGHT);
             }
         });
     });
@@ -162,7 +160,7 @@ fn play(app: &mut App, ui: &mut Ui) {
 
         let place = app.settings.pin_place;
         let where_ = if place == Place::Off { "Off" } else { place.label() };
-        rows.add(ui, "Pinned achievements", where_, |ui| {
+        rows.add(ui, "Pinned achievements", &format!("Position: {where_}"), |ui| {
             ui.spacing_mut().item_spacing.x = 14.0;
             // A small picture of the screen: click a spot to put them there.
             let (cell, gap) = (egui::vec2(30.0, 18.0), 4.0);
@@ -361,7 +359,7 @@ fn app_menu(app: &mut App, ui: &mut Ui, rows: &mut theme::Rows) {
                 .clicked()
                 .then(shortcut::remove)
         } else {
-            ui.add(theme::primary("Add"))
+            ui.button("Add")
                 .on_hover_text(
                     "Adds Steam Optimizer to your desktop's app menu, starting it from where \
                      it is now. If you move the program, add it again.",

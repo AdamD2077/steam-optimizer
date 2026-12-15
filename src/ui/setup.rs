@@ -155,7 +155,7 @@ fn command(ui: &mut Ui, number: usize, what: &str, line: &str) {
         ui.horizontal(|ui| {
             ui.add(egui::Label::new(RichText::new(line).font(theme::mono(13.0)).color(theme::ACCENT_LIGHT)).truncate());
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                ui.label(RichText::new("COPY").font(theme::mono(11.0)).color(theme::MUTED));
+                ui.label(RichText::new("COPY").font(theme::mono(12.0)).color(theme::MUTED));
             });
         });
     });
@@ -627,7 +627,7 @@ pub fn show(app: &mut App, ui: &mut Ui) {
                     ui.spacing_mut().item_spacing.x = 12.0;
                     // The first step needs an AI; the others can be passed.
                     let ready = step > 0 || !app.backends.is_empty();
-                    let (fill, text) = if ready { (theme::TEXT, theme::ON_LIGHT) } else { (theme::RAISED, theme::MUTED) };
+                    let (fill, text) = if ready { (theme::ACCENT, theme::ON_ACCENT) } else { (theme::RAISED, theme::MUTED) };
                     let go = big_button(ui, if last { "Finish" } else { "Continue" }, fill, text, 52.0, 30.0, 16.0);
                     let enter = ui.memory(|m| m.focused().is_none()) && ui.input(|i| i.key_pressed(egui::Key::Enter));
                     if ready && (go.clicked() || enter) {

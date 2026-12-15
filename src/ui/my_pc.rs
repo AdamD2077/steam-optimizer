@@ -10,7 +10,7 @@ use crate::steam::ProtonSource;
 use crate::sysinfo::{self, SystemScan, Tool};
 
 const UNKNOWN: &str = "not detected";
-const MAX_WIDTH: f32 = 1120.0;
+const MAX_WIDTH: f32 = 1180.0;
 
 fn caption(ui: &mut Ui, text: &str) {
     ui.label(RichText::new(text).font(theme::mono(12.0)).color(theme::MUTED));
@@ -21,7 +21,7 @@ pub fn show(app: &mut App, ui: &mut Ui) {
     let mut install = None;
     let mut get_proton = false;
     egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
-        let width = (ui.available_width() - 48.0).clamp(320.0, MAX_WIDTH);
+        let width = (ui.available_width() - 96.0).clamp(320.0, MAX_WIDTH);
         let side = ((ui.available_width() - width) / 2.0).max(0.0);
         ui.horizontal_top(|ui| {
             ui.add_space(side);

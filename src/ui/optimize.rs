@@ -1260,6 +1260,8 @@ pub(super) fn page(app: &mut App, ui: &mut Ui, game: &Game) {
 
     page_header(app, ui, game, own.as_mut());
     ui.add_space(16.0);
+    // One rhythm down the page.
+    ui.spacing_mut().item_spacing.y = 16.0;
     steam_status(app, ui);
     if !anti_cheat.is_empty() {
         anti_cheat_warning(ui, &anti_cheat);
@@ -1284,7 +1286,9 @@ pub(super) fn page(app: &mut App, ui: &mut Ui, game: &Game) {
         ui.horizontal_top(|ui| {
             ui.spacing_mut().item_spacing.x = 20.0;
             ui.allocate_ui_with_layout(egui::vec2(left, 0.0), column, |ui| {
+                ui.spacing_mut().item_spacing.y = 16.0;
                 dismissed = auto_card(app, ui, game, own.as_mut(), busy_elsewhere.as_deref());
+                super::monitor::launch_card(app, ui, game);
             });
             ui.allocate_ui_with_layout(egui::vec2(right, 0.0), column, |ui| {
                 super::monitor::panel(app, ui, game, finding.as_deref(), running);
@@ -1292,8 +1296,10 @@ pub(super) fn page(app: &mut App, ui: &mut Ui, game: &Game) {
         });
     } else {
         dismissed = auto_card(app, ui, game, own.as_mut(), busy_elsewhere.as_deref());
+        super::monitor::launch_card(app, ui, game);
         super::monitor::panel(app, ui, game, finding.as_deref(), running);
     }
+    ui.add_space(8.0);
 
     if let Some(Session { state: State::Review(review), plan: Some(plan), level, .. }) = own.as_ref() {
         menu_ui(app, ui, plan, *level, review);
@@ -1436,7 +1442,8 @@ fn page_header(app: &mut App, ui: &mut Ui, game: &Game, own: Option<&mut Session
     if game.on_steam() && !game.is_native() {
         app.fetcher.request(crate::net::Job::ProtonDb(game.appid));
     }
-    let mut caption = vec![app.hardware_summary()];
+    // The game is the subject; the hardware is already in the bottom bar.
+    let mut caption = vec!["OPTIMIZE".to_owned()];
     if game.is_native() {
         caption.push("NATIVE LINUX".to_owned());
     } else if let Some(Some(tier)) = &app.info(game.appid).tier {
@@ -1446,7 +1453,7 @@ fn page_header(app: &mut App, ui: &mut Ui, game: &Game, own: Option<&mut Session
         ui.vertical(|ui| {
             ui.spacing_mut().item_spacing.y = 8.0;
             ui.label(RichText::new(caption.join(" · ")).font(theme::mono(12.0)).color(theme::MUTED));
-            ui.label(RichText::new("Optimize").font(theme::title_font(40.0)).color(theme::TEXT));
+            ui.add(egui::Label::new(RichText::new(&game.name).font(theme::title_font(40.0)).color(theme::TEXT)).truncate());
         });
         let Some(Session { state: State::Review(review), .. }) = own else { return };
         ui.with_layout(Layout::right_to_left(Align::Max), |ui| {
@@ -1613,7 +1620,7 @@ fn intro(app: &mut App, ui: &mut Ui, game: &Game, busy_elsewhere: Option<&str>) 
 fn stat(ui: &mut Ui, label: &str, now: Option<u32>, after: Option<u32>, color: Color32) {
     let Some(value) = after.or(now) else { return };
     let painter = ui.painter();
-    let caption = painter.layout_no_wrap(label.to_owned(), theme::mono(11.0), theme::MUTED);
+    let caption = painter.layout_no_wrap(label.to_owned(), theme::mono(12.0), theme::MUTED);
     let number = painter.layout_no_wrap(value.to_string(), theme::mono(30.0), color);
     let change = now.zip(after).map(|(now, after)| {
         let diff = i64::from(after) - i64::from(now);
@@ -1693,7 +1700,7 @@ fn level_chart(ui: &mut Ui, chart: Chart<'_>) -> Option<usize> {
         let stroke = Stroke::new(1.0, theme::TEXT.gamma_multiply(0.55));
         let line = [egui::pos2(rect.left(), y), egui::pos2(right, y)];
         ui.painter().extend(egui::Shape::dashed_line(&line, stroke, 5.0, 5.0));
-        let galley = ui.painter().layout_no_wrap("NOW".to_owned(), theme::mono(10.0), theme::MUTED);
+        let galley = ui.painter().layout_no_wrap("NOW".to_owned(), theme::mono(12.0), theme::MUTED);
         let at = egui::pos2(right + 6.0, y - galley.size().y / 2.0);
         ui.painter().galley(at, galley, theme::MUTED);
     }
@@ -1769,7 +1776,7 @@ fn level_ui(app: &mut App, ui: &mut Ui, level: usize, plan: Option<&Plan>, revie
         }
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             ui.spacing_mut().item_spacing.x = 28.0;
-            stat(ui, "1% LOW", now.map(|f| f.low_1), after.map(|f| f.low_1), theme::ACCENT_LIGHT);
+            stat(ui, "1% LOW", now.map(|f| f.low_1), after.map(|f| f.low_1), theme::TEXT);
             stat(ui, "AVG FPS", now.map(|f| f.avg), after.map(|f| f.avg), theme::TEXT);
         });
     });
@@ -1889,7 +1896,7 @@ fn menu_ui(app: &mut App, ui: &mut Ui, plan: &Plan, level: usize, review: &Revie
 fn group_header(ui: &mut Ui, name: &str) {
     let (rect, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 34.0), Sense::hover());
     let painter = ui.painter();
-    let galley = painter.layout_no_wrap(name.to_uppercase(), theme::mono(11.0), theme::ACCENT_LIGHT);
+    let galley = painter.layout_no_wrap(name.to_uppercase(), theme::mono(12.0), theme::ACCENT_LIGHT);
     let y = rect.bottom() - 11.0;
     let end = rect.left() + galley.size().x + 12.0;
     painter.galley(egui::pos2(rect.left(), y - galley.size().y / 2.0), galley, theme::ACCENT_LIGHT);

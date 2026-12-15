@@ -153,6 +153,11 @@ fn keys(app: &mut App, ui: &mut Ui, shelves: &[Shelf]) {
     }
 }
 
+/// The game's colour, deepened: a mood behind the hero, not a flat fill.
+pub fn hero_tint(tint: Color32) -> Color32 {
+    theme::mix(theme::BACKGROUND, tint, 0.42)
+}
+
 enum HeroAction {
     Play,
     Optimize,
@@ -161,7 +166,7 @@ enum HeroAction {
 fn hero(app: &mut App, ui: &mut Ui, game: &Game) -> Option<HeroAction> {
     let running = app.is_running(game.appid);
     let info = app.info(game.appid);
-    let tint = app.tint(game.appid);
+    let tint = hero_tint(app.tint(game.appid));
     let width = ui.available_width();
     let height = (ui.ctx().content_rect().height() * 0.50).clamp(300.0, 420.0);
     let (rect, _) = ui.allocate_exact_size(egui::vec2(width, height), Sense::hover());
@@ -199,6 +204,10 @@ fn hero(app: &mut App, ui: &mut Ui, game: &Game) -> Option<HeroAction> {
         let shade = Color32::from_rgba_unmultiplied(8, 8, 11, 150);
         gradient(&painter, low, [Color32::TRANSPARENT, Color32::TRANSPARENT, shade, shade]);
     }
+
+    // The hero melts into the page instead of ending on an edge.
+    let foot = Rect::from_min_max(Pos2::new(rect.left(), rect.bottom() - 120.0), rect.max);
+    gradient(&painter, foot, [Color32::TRANSPARENT, Color32::TRANSPARENT, theme::BACKGROUND, theme::BACKGROUND]);
 
     let text_rect = Rect::from_min_max(
         Pos2::new(rect.left() + SIDE, rect.top() + 16.0),
@@ -238,10 +247,10 @@ fn hero(app: &mut App, ui: &mut Ui, game: &Game) -> Option<HeroAction> {
                     |ui| add(ui),
                 );
             };
-            row(ui, 60.0, &mut |ui| {
+            row(ui, 44.0, &mut |ui| {
                 ui.spacing_mut().item_spacing.x = 12.0;
                 let label = if running { "Running" } else { "Play" };
-                if big_button(ui, label, theme::TEXT, theme::ON_LIGHT, 60.0, 56.0, 18.0)
+                if big_button(ui, label, theme::ACCENT, theme::ON_ACCENT, 60.0, 56.0, 18.0)
                     .on_hover_text("Enter")
                     .clicked()
                 {
@@ -354,6 +363,10 @@ pub fn big_button(
     pad: f32,
     font_size: f32,
 ) -> egui::Response {
+    // Two sizes only, so buttons line up from screen to screen.
+    let height = if height >= 44.0 { 44.0 } else { 36.0 };
+    let font_size = font_size.min(15.0);
+    let pad = pad.min(28.0);
     let galley = ui.painter().layout_no_wrap(text.to_owned(), theme::semibold(font_size), text_color);
     let size = egui::vec2(galley.size().x + pad * 2.0, height);
     let (rect, response) = ui.allocate_exact_size(size, Sense::click());
@@ -364,10 +377,10 @@ pub fn big_button(
     let press = ctx.animate_bool_with_time(response.id.with("press"), response.is_pointer_button_down_on(), 0.08);
     let fill = theme::mix(theme::mix(fill, Color32::WHITE, 0.10 * hover), Color32::BLACK, 0.14 * press);
     let rect = rect.shrink2(rect.size() * 0.02 * press);
-    let radius = CornerRadius::same((height / 5.0) as u8);
+    let radius = CornerRadius::same(10);
     ui.painter().rect_filled(rect, radius, fill);
     if response.has_focus() {
-        ui.painter().rect_stroke(rect, radius, Stroke::new(2.0, theme::ACCENT), StrokeKind::Outside);
+        ui.painter().rect_stroke(rect, radius, Stroke::new(2.0, theme::TEXT), StrokeKind::Outside);
     }
     ui.painter().galley(rect.center() - galley.size() / 2.0, galley, text_color);
     response
@@ -456,10 +469,10 @@ fn capsule(app: &mut App, ui: &mut Ui, game: &Game, wide: bool, size: egui::Vec2
     if fraction > 0.0 {
         let done = Rect::from_min_max(bar.min, Pos2::new(bar.left() + bar.width() * fraction, bar.bottom()));
         let low = CornerRadius { se: if fraction >= 1.0 { 10 } else { 0 }, ..low };
-        painter.rect_filled(done, low, theme::TEXT);
+        painter.rect_filled(done, low, theme::ACCENT);
     }
     if focused {
-        painter.rect_stroke(picture, radius, Stroke::new(3.0, Color32::WHITE), StrokeKind::Outside);
+        painter.rect_stroke(picture.expand(3.0), CornerRadius::same(13), Stroke::new(2.0, theme::ACCENT), StrokeKind::Outside);
     }
 
     let name_pos = Pos2::new(outer.left(), outer.top() + margin + size.y + 12.0);
@@ -481,7 +494,7 @@ fn capsule(app: &mut App, ui: &mut Ui, game: &Game, wide: bool, size: egui::Vec2
         let note = info
             .achievements
             .as_ref()
-            .map_or(String::new(), |a| format!("{} / {} · {} LEFT", a.unlocked(), a.total(), a.total() - a.unlocked()));
+            .map_or(String::new(), |a| format!("{} LEFT", a.total() - a.unlocked()));
         (note, theme::MUTED)
     };
     painter.with_clip_rect(clip.intersect(ui.clip_rect())).text(

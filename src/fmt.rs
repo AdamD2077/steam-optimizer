@@ -90,6 +90,14 @@ pub fn date_time(unix: u64) -> String {
     format!("{y:04}-{m:02}-{d:02} {h:02}:{min:02} UTC")
 }
 
+/// "13 Dec 17:22 UTC": a moment, for reading rather than sorting.
+pub fn when(unix: u64) -> String {
+    const MONTHS: [&str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+    let (_, m, d, h, min) = civil(unix);
+    let month = MONTHS.get(m.saturating_sub(1) as usize).copied().unwrap_or("");
+    format!("{d} {month} {h:02}:{min:02} UTC")
+}
+
 /// 239.97 -> "240 Hz", 143.86 -> "143.86 Hz": whole numbers when the
 /// rate is within rounding distance of one.
 pub fn refresh(hz: f64) -> String {

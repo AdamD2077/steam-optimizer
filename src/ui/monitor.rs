@@ -286,7 +286,6 @@ pub fn panel(app: &mut App, ui: &mut Ui, game: &Game, finding: Option<&str>, run
             return;
         }
         let Some(view) = &app.monitor else { return };
-        let busy = app.steam_closing.is_some();
         match view.logs.first() {
             Some((file, Ok(stats))) => {
                 // The session before this one, to show what changed.
@@ -297,13 +296,15 @@ pub fn panel(app: &mut App, ui: &mut Ui, game: &Game, finding: Option<&str>, run
                     // A 1% low far under the average is felt as stutter.
                     let uneven = stats.fps_low_1 < stats.fps_avg * 0.6;
                     panel_figure(ui, stats.fps_avg, old.map(|s| s.fps_avg), "avg FPS", theme::TEXT);
-                    let low_color = if uneven { theme::AMBER } else { theme::TEXT };
+                    // Figures stay white; the finding below says what is wrong.
+                    let low_color = theme::TEXT;
+                    let _ = uneven;
                     panel_figure(ui, stats.fps_low_1, old.map(|s| s.fps_low_1), "1% low", low_color);
                 });
                 frame_time_graph(ui, stats, old);
                 if let Some((file, _)) = before {
-                    let text = format!("VS {}", fmt::date_time(file.modified).to_uppercase());
-                    ui.label(RichText::new(text).font(theme::mono(11.0)).color(theme::MUTED))
+                    let text = format!("vs {}", fmt::when(file.modified));
+                    ui.label(RichText::new(text).font(theme::mono(12.0)).color(theme::MUTED))
                         .on_hover_text("The grey line and the percentages compare with the session before this one");
                 }
                 ui.scope(|ui| {
@@ -318,11 +319,11 @@ pub fn panel(app: &mut App, ui: &mut Ui, game: &Game, finding: Option<&str>, run
                 if let Some(finding) = finding {
                     ui.label(RichText::new(finding).font(theme::semibold(14.5)).color(theme::AMBER));
                 }
-                let mut facts = vec![fmt::date_time(file.modified), fmt::elapsed(stats.duration_s as u64)];
+                let mut facts = vec![fmt::when(file.modified), fmt::elapsed(stats.duration_s as u64)];
                 if let Some(vram) = stats.vram_used_max_gb {
-                    facts.push(format!("VRAM {vram:.1} GB"));
+                    facts.push(format!("{vram:.1} GB VRAM"));
                 }
-                ui.label(RichText::new(facts.join(" · ")).font(theme::mono(11.0)).color(theme::MUTED))
+                ui.label(RichText::new(facts.join(" · ")).font(theme::mono(12.0)).color(theme::MUTED))
                     .on_hover_text("When it was recorded, how long you played, and the most video memory used");
                 let can_analyze = !running && app.scan.is_some() && !app.backends.is_empty();
                 let analyze = ui
@@ -342,14 +343,29 @@ pub fn panel(app: &mut App, ui: &mut Ui, game: &Game, finding: Option<&str>, run
                 no_session(ui);
             }
         }
+    });
+    if let Some(action) = action {
+        app.pending_action = Some(optimize::Action::Monitor(action));
+    }
+}
+
+/// How the game is started: recording, the in-game HUD, and the launch
+/// switches this PC can use. A card of its own under the plan.
+pub fn launch_card(app: &mut App, ui: &mut Ui, game: &Game) {
+    let mut action = None;
+    theme::card(ui, |ui| {
+        ui.spacing_mut().item_spacing.y = 14.0;
+        let Some(view) = &app.monitor else { return };
+        let busy = app.steam_closing.is_some();
         match &view.launch {
             Err(error) => {
                 ui.colored_label(theme::RED, error);
             }
             Ok(options) => {
-                divider(ui);
                 ui.label(RichText::new("RECORDING").font(theme::mono(12.0)).color(theme::MUTED));
                 if can_record(game) {
+                    ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 28.0;
                     let mut on = monitor::is_enabled(options.as_deref().unwrap_or_default());
                     let switch = ui
                         .add_enabled_ui(!busy, |ui| theme::toggle(ui, &mut on, "Record sessions"))
@@ -374,6 +390,7 @@ pub fn panel(app: &mut App, ui: &mut Ui, game: &Game, finding: Option<&str>, run
                             action = Some(Action::Set(Launch::Hud(show)));
                         }
                     }
+                    });
                 } else {
                     no_recording(ui);
                 }
@@ -484,7 +501,7 @@ fn no_session(ui: &mut Ui) {
 fn meter(ui: &mut Ui, label: &str, percent: f64, hover: &str) {
     let (rect, response) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 16.0), egui::Sense::hover());
     let painter = ui.painter();
-    let font = theme::mono(11.0);
+    let font = theme::mono(12.0);
     painter.text(rect.left_center(), egui::Align2::LEFT_CENTER, label, font.clone(), theme::MUTED);
     painter.text(rect.right_center(), egui::Align2::RIGHT_CENTER, format!("{percent:.0}%"), font, theme::TEXT);
     let track = egui::Rect::from_min_max(
@@ -510,7 +527,7 @@ fn panel_figure(ui: &mut Ui, value: f64, before: Option<f64>, label: &str, color
             if let Some(percent) = before.and_then(|before| change(before, value)) {
                 let (text, color) = match percent {
                     p if p > 0 => (format!("+{p}%"), theme::GREEN),
-                    p if p < 0 => (format!("{p}%"), theme::RED),
+                    p if p < 0 => (format!("{p}%"), theme::AMBER),
                     _ => ("=".to_owned(), theme::MUTED),
                 };
                 theme::badge(ui, &text, color);

@@ -26,7 +26,7 @@ impl GameTab {
 }
 
 /// The design's page width.
-const MAX_WIDTH: f32 = 1120.0;
+const MAX_WIDTH: f32 = 1180.0;
 
 pub fn show(app: &mut App, ui: &mut Ui, appid: u32) {
     let escape = ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape));
@@ -54,14 +54,14 @@ pub fn show(app: &mut App, ui: &mut Ui, appid: u32) {
 
     let mut back = false;
     egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
-        let width = (ui.available_width() - 80.0).clamp(320.0, MAX_WIDTH);
+        let width = (ui.available_width() - 96.0).clamp(320.0, MAX_WIDTH);
         let side = ((ui.available_width() - width) / 2.0).max(0.0);
         ui.horizontal_top(|ui| {
             ui.add_space(side);
             ui.vertical(|ui| {
                 ui.set_width(width);
                 ui.add_space(12.0);
-                let link = egui::Button::new(RichText::new(format!("⬅  {}", game.name)).color(theme::MUTED))
+                let link = egui::Button::new(RichText::new("⬅  Back").color(theme::MUTED))
                     .frame(false)
                     .min_size(egui::vec2(0.0, 36.0));
                 back = ui.add(link).on_hover_text("Escape").clicked();

@@ -292,13 +292,13 @@ pub const KNOWN: [Known; 3] = [
     Known {
         label: "Claude Code",
         what: "Claude subscription",
-        missing: "Install `claude` and log in once.",
+        missing: "Install claude and log in once.",
         note: "Web search · sandboxed",
     },
     Known {
         label: "Codex",
         what: "ChatGPT subscription",
-        missing: "Install `codex` and log in once.",
+        missing: "Install codex and log in once.",
         note: "Web search · sandboxed",
     },
     Known {

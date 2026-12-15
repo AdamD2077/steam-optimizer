@@ -298,7 +298,7 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
                     Pos2::new(left, bar.top() + 13.0),
                     Align2::LEFT_TOP,
                     "ACHIEVEMENT UNLOCKED",
-                    theme::mono(11.0),
+                    theme::mono(12.0),
                     ink(theme::ACCENT_LIGHT),
                 );
                 let line = |text: &str, font, color| {

@@ -878,7 +878,7 @@ fn card(
     let figures = one_line(ui, &figures, theme::body(13.0), figures_color, width);
     let group_text = if missable { format!("MISSABLE · {}", stop.group) } else { stop.group.clone() };
     let group_color = if missable { theme::RED } else { theme::MUTED };
-    let group = one_line(ui, &group_text.to_uppercase(), theme::mono(10.0), group_color, width);
+    let group = one_line(ui, &group_text.to_uppercase(), theme::mono(12.0), group_color, width);
     let painter = ui.painter();
     painter.galley(Pos2::new(left, rect.top() + 17.0), title, color);
     painter.galley(Pos2::new(left, rect.top() + 39.0), figures, figures_color);
@@ -888,7 +888,7 @@ fn card(
             rect.left_top() + egui::vec2(12.0, -6.0),
             Align2::LEFT_BOTTOM,
             "NEXT",
-            theme::mono(10.0),
+            theme::mono(12.0),
             theme::ACCENT,
         );
     }

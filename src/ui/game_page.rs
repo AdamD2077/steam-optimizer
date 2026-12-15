@@ -16,7 +16,7 @@ use crate::steam::achievements::Achievement;
 use crate::steam::Game;
 
 const PAD: f32 = 40.0;
-const ROW_HEIGHT: f32 = 92.0;
+const ROW_HEIGHT: f32 = 76.0;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 enum Show {
@@ -456,7 +456,7 @@ fn action_bar(app: &mut App, ui: &mut Ui, game: &Game) -> Option<Action> {
             ui.horizontal_wrapped(|ui| {
                 ui.spacing_mut().item_spacing = egui::vec2(12.0, 12.0);
                 let label = if running { "Running" } else { "Play" };
-                if big_button(ui, label, theme::TEXT, theme::ON_LIGHT, 56.0, 56.0, 17.0)
+                if big_button(ui, label, theme::ACCENT, theme::ON_ACCENT, 56.0, 56.0, 17.0)
                     .on_hover_text("Enter")
                     .clicked()
                 {
@@ -731,7 +731,8 @@ fn tools(app: &mut App, ui: &mut Ui, any_locked: bool) -> bool {
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 12.0;
         let on = app.path.on;
-        let (fill, color) = if on { (theme::ACCENT, theme::ON_ACCENT) } else { (theme::RAISED, theme::TEXT) };
+        // A way back is not the main thing on the screen: no accent.
+        let (fill, color) = (theme::RAISED, theme::TEXT);
         let label = if on { "Back to list" } else { "Create path" };
         let can = on || (any_locked && path::unavailable(app).is_none());
         let button = egui::Button::new(RichText::new(label).font(theme::semibold(14.0)).color(color))
@@ -829,48 +830,57 @@ fn row(app: &mut App, ui: &mut Ui, appid: u32, item: &Achievement) -> Click {
         ui.painter().rect_stroke(rect, radius, Stroke::new(1.0, theme::ACCENT), StrokeKind::Inside);
     }
 
-    let picture = Rect::from_min_size(rect.left_center() + egui::vec2(20.0, -28.0), egui::vec2(56.0, 56.0));
+    let picture = Rect::from_min_size(rect.left_center() + egui::vec2(16.0, -24.0), egui::vec2(48.0, 48.0));
     icon(app, ui, appid, item, picture);
 
     // Right side: Pin and AI guide, then the figures.
     let mut right = rect.right() - 20.0;
     let mut clicked = Click::None;
-    if !unlocked {
-        let label = if pinned { "Pinned" } else { "Pin" };
-        let (fill, color) = if pinned { (theme::ACCENT, theme::ON_ACCENT) } else { (theme::RAISED, theme::TEXT) };
-        let (button, response) =
-            chip(ui, ui.scope_id().with(("pin", &item.id)), label, right, rect.center().y, fill, color);
-        if response
-            .on_hover_text(if pinned { "Unpin" } else { "Keep this one at the top of the list" })
-            .clicked()
-        {
-            clicked = Click::Pin;
+    // The two buttons wait until the pointer is on the row: fourteen pairs
+    // of them at once drown the list. Their room is kept either way, so
+    // nothing moves when they appear.
+    let quiet = !(lit || pinned || app.path.is_open(&item.id));
+    ui.scope(|ui| {
+        if quiet {
+            ui.multiply_opacity(0.0);
         }
-        right = button.left() - 8.0;
+        if !unlocked {
+            let label = if pinned { "Pinned" } else { "Pin" };
+            let (fill, color) = if pinned { (theme::ACCENT, theme::ON_ACCENT) } else { (theme::RAISED, theme::TEXT) };
+            let (button, response) =
+                chip(ui, ui.scope_id().with(("pin", &item.id)), label, right, rect.center().y, fill, color);
+            if response
+                .on_hover_text(if pinned { "Unpin" } else { "Keep this one at the top of the list" })
+                .clicked()
+            {
+                clicked = Click::Pin;
+            }
+            right = button.left() - 8.0;
 
-        let open = app.path.is_open(&item.id);
-        // Quiet until asked for: a page of bright buttons hides the list.
-        let (fill, color) = if open {
-            (theme::ACCENT, theme::ON_ACCENT)
-        } else if lit {
-            (theme::mix(theme::RAISED, theme::ACCENT, 0.28), theme::TEXT)
-        } else {
-            (theme::RAISED, theme::ACCENT_LIGHT)
-        };
-        let (button, response) =
-            chip(ui, ui.scope_id().with(("guide", &item.id)), "AI guide", right, rect.center().y, fill, color);
-        if response
-            .on_hover_text(if open {
-                "Close the guide"
+            let open = app.path.is_open(&item.id);
+            // Quiet until asked for: a page of bright buttons hides the list.
+            let (fill, color) = if open {
+                (theme::ACCENT, theme::ON_ACCENT)
+            } else if lit {
+                (theme::mix(theme::RAISED, theme::ACCENT, 0.28), theme::TEXT)
             } else {
-                "The AI looks up how this achievement is earned and writes the steps"
-            })
-            .clicked()
-        {
-            clicked = Click::Guide;
+                (theme::RAISED, theme::ACCENT_LIGHT)
+            };
+            let (button, response) =
+                chip(ui, ui.scope_id().with(("guide", &item.id)), "AI guide", right, rect.center().y, fill, color);
+            if response
+                .on_hover_text(if open {
+                    "Close the guide"
+                } else {
+                    "The AI looks up how this achievement is earned and writes the steps"
+                })
+                .clicked()
+            {
+                clicked = Click::Guide;
+            }
+            right = button.left() - 16.0;
         }
-        right = button.left() - 16.0;
-    }
+    });
     // Only what the picture does not already say: a locked achievement's
     // picture is grey, so "locked" is not repeated in words.
     let mut parts: Vec<String> = Vec::new();
@@ -903,14 +913,14 @@ fn row(app: &mut App, ui: &mut Ui, appid: u32, item: &Achievement) -> Click {
     let left = picture.right() + 16.0;
     let width = (figures_left - 20.0 - left).max(60.0);
     let description = if item.hidden && !unlocked {
-        "Hidden until unlocked."
+        "Hidden"
     } else {
         item.description.as_str()
     };
     let description = one_line(ui, description, theme::body(14.0), theme::MUTED, width);
     // The bar only shows for achievements that count something.
     let counted = item.progress.is_some() && !unlocked;
-    let top = rect.top() + if counted { 16.0 } else { 24.0 };
+    let top = rect.top() + if counted { 9.0 } else { 15.0 };
     let name_color = if missable {
         theme::RED
     } else if unlocked || lit {
@@ -926,7 +936,7 @@ fn row(app: &mut App, ui: &mut Ui, appid: u32, item: &Achievement) -> Click {
     }
     let painter = ui.painter();
     painter.galley(Pos2::new(left, top), name, name_color);
-    painter.galley(Pos2::new(left, top + 26.0), description, theme::MUTED);
+    painter.galley(Pos2::new(left, top + 25.0), description, theme::MUTED);
     if item.hidden && !unlocked && !item.description.is_empty() {
         // The game hides this one; reading it is the player's choice.
         let hover = Rect::from_min_size(Pos2::new(left, top + 26.0), egui::vec2(width, 20.0));
@@ -934,7 +944,7 @@ fn row(app: &mut App, ui: &mut Ui, appid: u32, item: &Achievement) -> Click {
             .on_hover_text(item.description.as_str());
     }
     if counted {
-        let bar = Rect::from_min_size(Pos2::new(left, rect.top() + 72.0), egui::vec2(width.min(360.0), 4.0));
+        let bar = Rect::from_min_size(Pos2::new(left, rect.top() + 62.0), egui::vec2(width.min(360.0), 4.0));
         ui.painter().rect_filled(bar, CornerRadius::same(2), theme::LINE_STRONG);
         let fraction = item.fraction();
         if fraction > 0.0 {

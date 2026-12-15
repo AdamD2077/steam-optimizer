@@ -1137,7 +1137,7 @@ impl eframe::App for App {
 
         // The top of Home takes the focused game's colour.
         let bar_fill = match self.page {
-            Page::Home => home::focused(self).map_or(theme::BACKGROUND, |g| self.tint(g.appid)),
+            Page::Home => home::focused(self).map_or(theme::BACKGROUND, |g| home::hero_tint(self.tint(g.appid))),
             _ => theme::BACKGROUND,
         };
         egui::Panel::top("nav")

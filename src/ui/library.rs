@@ -367,7 +367,7 @@ fn card(ui: &mut Ui, game: &Game, selected: bool, width: f32, meta: &str, fracti
         egui::pos2(rect.min.x, top + 32.0),
         egui::Align2::LEFT_TOP,
         meta.to_uppercase(),
-        theme::mono(11.0),
+        theme::mono(12.0),
         theme::MUTED,
     );
 
