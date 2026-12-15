@@ -1250,6 +1250,16 @@ pub(super) fn page(app: &mut App, ui: &mut Ui, game: &Game) {
     if !anti_cheat.is_empty() {
         anti_cheat_warning(ui, &anti_cheat);
     }
+    // Questions that wait for an answer sit right under the warning, where
+    // they are seen without scrolling.
+    confirm_start(app, ui, game, !anti_cheat.is_empty());
+    if let Some(Session { state: State::Review(review), .. }) = own.as_ref() {
+        review_notices(app, ui, review);
+    }
+    super::monitor::notices(app, ui, game);
+    if let Some(error) = &app.journal_error {
+        theme::notice(ui, theme::RED, |ui| ui.label(error.as_str()));
+    }
 
     let total = ui.available_width();
     let mut dismissed = false;
@@ -1275,12 +1285,11 @@ pub(super) fn page(app: &mut App, ui: &mut Ui, game: &Game) {
         menu_ui(app, ui, plan, *level, review);
     }
     if let Some(Session { state: State::Review(review), .. }) = own.as_mut() {
-        review_extras(app, ui, review);
+        review_extras(ui, review);
     }
     ui.add_space(8.0);
     more(app, ui, game, own.as_ref());
     app.session = if dismissed { other } else { own.or(other) };
-    confirm_start(app, ui, game, !anti_cheat.is_empty());
 }
 
 /// What the row of tabs under the cards can show.
@@ -2349,9 +2358,9 @@ pub(super) fn steam_status(app: &mut App, ui: &mut Ui) {
     });
 }
 
-/// What a proposal holds besides the rows: questions about Steam and the
-/// settings only the game's menu can change.
-fn review_extras(app: &mut App, ui: &mut Ui, review: &Review) {
+/// What needs an answer before Apply can finish: why it did nothing, and
+/// what to do about the launcher running.
+fn review_notices(app: &mut App, ui: &mut Ui, review: &Review) {
     if let Some(reason) = &review.apply_blocked {
         theme::notice(ui, theme::AMBER, |ui| {
             ui.colored_label(theme::AMBER, format!("⚠ {reason}"));
@@ -2379,7 +2388,11 @@ fn review_extras(app: &mut App, ui: &mut Ui, review: &Review) {
             });
         });
     }
+}
 
+/// What a proposal holds besides the rows: the settings only the game's
+/// menu can change.
+fn review_extras(ui: &mut Ui, review: &Review) {
     if !review.proposal.manual_settings.is_empty() {
         theme::card(ui, |ui| {
             ui.spacing_mut().item_spacing.y = 10.0;
@@ -2459,9 +2472,6 @@ fn diff_view(ui: &mut Ui, lines: &[DiffLine]) {
 /// How many changes are in effect for a game.
 /// The Changes tab: everything the app changed for this game, with Undo.
 pub(super) fn changes_tab(app: &mut App, ui: &mut Ui, game: &Game) {
-    if let Some(error) = &app.journal_error {
-        theme::notice(ui, theme::RED, |ui| ui.label(error.as_str()));
-    }
     let active: Vec<&Change> = app
         .changes
         .iter()

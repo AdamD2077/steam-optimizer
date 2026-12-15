@@ -407,32 +407,37 @@ pub fn panel(app: &mut App, ui: &mut Ui, game: &Game, finding: Option<&str>, run
                 }
             }
         }
-        if let Some((_, on)) = app.monitor_prompt.filter(|(appid, _)| *appid == game.appid && !busy) {
-            theme::notice(ui, theme::AMBER, |ui| {
-                let name = launcher_name(game);
-                ui.label(RichText::new(format!("{name} is running")).strong());
-                ui.label(format!("This can only be changed while {name} is closed."))
-                    .on_hover_text(format!(
-                        "{name} keeps launch options in memory and writes them out again. \
-                         Closing it stops any download it is doing."
-                    ));
-                ui.horizontal_wrapped(|ui| {
-                    let label = format!("Close {name} and save");
-                    if ui.add(theme::primary(&label)).clicked() {
-                        action = Some(Action::CloseSteamAndSet(on));
-                    }
-                    if ui.button("Cancel").clicked() {
-                        action = Some(Action::CancelPrompt);
-                    }
-                });
-            });
-        }
-        if let Some(error) = &app.monitor_error {
-            ui.colored_label(theme::RED, error);
-        }
     });
     if let Some(action) = action {
         app.pending_action = Some(optimize::Action::Monitor(action));
+    }
+}
+
+/// The question about closing the launcher to save a switch, and why the
+/// last change did not work. Drawn at the top of the page.
+pub fn notices(app: &mut App, ui: &mut Ui, game: &Game) {
+    let busy = app.steam_closing.is_some();
+    if let Some((_, on)) = app.monitor_prompt.filter(|(appid, _)| *appid == game.appid && !busy) {
+        theme::notice(ui, theme::AMBER, |ui| {
+            let name = launcher_name(game);
+            ui.label(RichText::new(format!("{name} is running")).strong());
+            ui.label(format!("This can only be changed while {name} is closed."))
+                .on_hover_text(format!(
+                    "{name} keeps launch options in memory and writes them out again. \
+                     Closing it stops any download it is doing."
+                ));
+            ui.horizontal_wrapped(|ui| {
+                if ui.add(theme::primary(format!("Close {name} and save"))).clicked() {
+                    app.pending_action = Some(optimize::Action::Monitor(Action::CloseSteamAndSet(on)));
+                }
+                if ui.button("Cancel").clicked() {
+                    app.pending_action = Some(optimize::Action::Monitor(Action::CancelPrompt));
+                }
+            });
+        });
+    }
+    if let Some(error) = &app.monitor_error {
+        theme::notice(ui, theme::RED, |ui| ui.colored_label(theme::RED, error));
     }
 }
 
@@ -545,7 +550,6 @@ pub fn show(app: &mut App, ui: &mut Ui, game: &Game) {
         theme::card(ui, no_recording);
         return;
     }
-    let name = launcher_name(game);
     let mangohud = app.scan.as_ref().is_some_and(|scan| scan.tools.mangohud.installed);
     if app.scan.is_some() && !mangohud {
         theme::notice(ui, theme::AMBER, |ui| {
@@ -593,23 +597,6 @@ pub fn show(app: &mut App, ui: &mut Ui, game: &Game) {
                     }
                 }
             }
-        }
-        if let Some((_, on)) = app.monitor_prompt.filter(|(appid, _)| *appid == game.appid && !busy) {
-            theme::notice(ui, theme::AMBER, |ui| {
-                ui.label(RichText::new(format!("{name} must be closed to save this")).strong());
-                ui.horizontal(|ui| {
-                    let label = format!("Close {name} and save");
-                    if ui.add(theme::primary(&label)).clicked() {
-                        action = Some(Action::CloseSteamAndSet(on));
-                    }
-                    if ui.button("Cancel").clicked() {
-                        action = Some(Action::CancelPrompt);
-                    }
-                });
-            });
-        }
-        if let Some(error) = &app.monitor_error {
-            ui.colored_label(theme::RED, error);
         }
     });
 
