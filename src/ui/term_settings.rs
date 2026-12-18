@@ -456,4 +456,5 @@ pub fn show(app: &mut App, ui: &mut Ui) {
     if back {
         app.page = Page::Home;
     }
+    term::follow(app, screen.crumb, None);
 }

@@ -108,6 +108,7 @@ fn achievements(app: &mut App, ui: &mut Ui, game: &Game, list: Option<&Achieveme
             _ => {}
         }
         leave(app, appid, play, optimize, back);
+    term::follow(app, screen.crumb, Some(appid));
         return;
     };
 
@@ -347,6 +348,7 @@ fn achievements(app: &mut App, ui: &mut Ui, game: &Game, list: Option<&Achieveme
         toggle_path(app, ui, game);
     }
     leave(app, appid, play, optimize, back);
+    term::follow(app, screen.crumb, Some(appid));
 }
 
 fn leave(app: &mut App, appid: u32, play: bool, optimize: bool, back: bool) {
@@ -583,4 +585,5 @@ fn route(app: &mut App, ui: &mut Ui, game: &Game, list: &Achievements) {
         app.path.select(None);
     }
     leave(app, appid, play && !working, false, back);
+    term::follow(app, screen.crumb, Some(appid));
 }

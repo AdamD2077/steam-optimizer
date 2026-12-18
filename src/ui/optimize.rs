@@ -3067,6 +3067,7 @@ pub(super) fn terminal_page(app: &mut App, ui: &mut Ui, game: &Game) -> bool {
     if back {
         app.go_back();
     }
+    term::follow(app, screen.crumb.filter(|part| *part < 2), None);
     details
 }
 
@@ -3316,10 +3317,12 @@ fn terminal_graphics(app: &mut App, ui: &mut Ui, game: &Game) -> bool {
     } else if reset && custom {
         app.pending_action = Some(Action::Level(level));
     }
-    if free && term::pressed(ui, Key::Escape) {
-        leave = true;
-    }
     app.session = session;
+    // The game's part of the path is the Optimize screen this came from.
+    if screen.crumb.is_some() {
+        leave = true;
+        term::follow(app, screen.crumb.filter(|part| *part < 2), None);
+    }
     leave
 }
 

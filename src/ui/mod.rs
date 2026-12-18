@@ -151,6 +151,9 @@ pub struct App {
     page: Page,
     /// Where Escape on a game page returns to.
     back_to: Page,
+    /// A game's Optimize screen was opened from its own page, so Back
+    /// returns there and not to Home or the Library.
+    tools_from_game: bool,
     home: home::State,
     game_view: game_page::State,
     /// AI guides and the achievement path.
@@ -304,6 +307,7 @@ impl App {
                 _ => Page::Home,
             },
             back_to: Page::Home,
+            tools_from_game: false,
             home: home::State::default(),
             game_view: game_page::State::default(),
             path: match &start.game {
@@ -605,6 +609,7 @@ impl App {
         if matches!(self.page, Page::Home | Page::Library) {
             self.back_to = self.page;
         }
+        self.tools_from_game = matches!(self.page, Page::Game(_));
         self.page = Page::Tools(appid);
         self.home.focus = Some(appid);
         self.game_tab = (appid, tab);
@@ -847,7 +852,11 @@ impl App {
 
     fn go_back(&mut self) {
         match self.page {
-            Page::Tools(appid) => self.page = Page::Game(appid),
+            Page::Tools(appid) if self.tools_from_game => self.page = Page::Game(appid),
+            Page::Tools(_) => {
+                self.page = self.back_to;
+                self.reveal_selected = true;
+            }
             Page::Game(_) => {
                 self.page = self.back_to;
                 self.reveal_selected = true;

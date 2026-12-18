@@ -159,8 +159,13 @@ pub fn show(app: &mut App, ui: &mut Ui) {
     text(ui, left.min + egui::vec2(22.0, 34.0), Align2::LEFT_CENTER, &format!("GAMES [{count}]"), SIZE, DIM);
     let rows = Rect::from_min_max(left.min + egui::vec2(10.0, 60.0), left.max - egui::vec2(10.0, 10.0));
     let mut list_ui = ui.new_child(egui::UiBuilder::new().max_rect(rows));
+    // The green bar glides to the chosen row instead of jumping.
+    let glide = ui.ctx().animate_value_with_time(egui::Id::unique("terminal-games-glide"), selected as f32, 0.10);
     egui::ScrollArea::vertical().id_salt("terminal_games").auto_shrink(false).show(&mut list_ui, |ui| {
         ui.spacing_mut().item_spacing.y = 0.0;
+        let first = ui.cursor().min;
+        let bar = Rect::from_min_size(Pos2::new(first.x, first.y + glide * ROW), egui::vec2(ui.available_width(), ROW));
+        ui.painter().rect_filled(bar, 0.0, GREEN);
         for (position, game_no) in list.iter().enumerate() {
             let game = &app.library.games[*game_no];
             let (rect, response) = ui.allocate_exact_size(egui::vec2(ui.available_width(), ROW), Sense::click());
@@ -178,10 +183,9 @@ pub fn show(app: &mut App, ui: &mut Ui) {
             if !ui.is_rect_visible(rect) {
                 continue;
             }
-            let picked = position == selected;
-            if picked {
-                ui.painter().rect_filled(rect, 0.0, GREEN);
-            } else if response.hovered() {
+            // Dark letters on whichever row the bar is over right now.
+            let picked = (glide - position as f32).abs() < 0.5;
+            if !picked && response.hovered() {
                 ui.painter().rect_filled(rect, 0.0, TRACK);
             }
             let (number, name, dim) = if picked { (ON_GREEN, ON_GREEN, ON_GREEN) } else { (DIM, TEXT, DIM) };
@@ -212,8 +216,20 @@ pub fn show(app: &mut App, ui: &mut Ui) {
     if game.on_steam() && !game.is_native() {
         app.fetcher.request(crate::net::Job::ProtonDb(game.appid));
     }
+    // Its facts fade and settle in when the selection changes.
+    let shown_id = egui::Id::unique("terminal-games-shown");
+    let now = ui.input(|i| i.time);
+    let (shown, since) = ui.ctx().data(|data| data.get_temp::<(u32, f64)>(shown_id)).unwrap_or((game.appid, now - 1.0));
+    let since = if shown == game.appid { since } else { now };
+    ui.ctx().data_mut(|data| data.insert_temp(shown_id, (game.appid, since)));
+    let arrived = (((now - since) / 0.18).clamp(0.0, 1.0)) as f32;
+    let arrived = 1.0 - (1.0 - arrived) * (1.0 - arrived);
+    if arrived < 1.0 {
+        ui.ctx().request_repaint();
+    }
+    ui.multiply_opacity(0.2 + 0.8 * arrived);
     let info = app.info(game.appid);
-    let inner = right.shrink2(egui::vec2(32.0, 28.0));
+    let inner = right.shrink2(egui::vec2(32.0, 28.0)).translate(egui::vec2((1.0 - arrived) * 12.0, 0.0));
     let size = match game.name.chars().count() {
         0..=18 => 46.0,
         19..=28 => 34.0,
@@ -309,6 +325,9 @@ fn act(app: &mut App, ask: Option<Ask>, appid: Option<u32>) {
 /// keys along the bottom, and the room between them.
 pub(super) struct Screen {
     pub body: Rect,
+    /// The part of the path along the top that was clicked: 0 and 1 are
+    /// the library, 2 is the game.
+    pub crumb: Option<usize>,
     full: Rect,
     bottom: f32,
 }
@@ -318,8 +337,39 @@ pub(super) struct Screen {
 pub(super) fn screen(app: &App, ui: &Ui, path: &str, right: Option<&str>) -> Screen {
     let full = ui.max_rect().shrink(MARGIN);
     let top = full.top() + 10.0;
-    let name = text(ui, Pos2::new(full.left(), top), Align2::LEFT_CENTER, "steam-optimizer", SIZE, ORANGE);
-    text(ui, Pos2::new(name.right() + 10.0, top), Align2::LEFT_CENTER, path, SIZE, TEXT);
+    // The path is a way back: every part before the last can be clicked.
+    let mut crumb = None;
+    let glyph = SIZE * 0.6;
+    let link = |ui: &Ui, x: f32, words: &str, index: usize, color: Color32| {
+        let hit = Rect::from_min_size(Pos2::new(x, top - 13.0), egui::vec2(words.chars().count() as f32 * glyph, 26.0));
+        let response = ui.interact(hit, ui.scope_id().with(("crumb", index, words.len())), Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
+        response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Link, true, words));
+        let drawn = text(ui, Pos2::new(x, top), Align2::LEFT_CENTER, words, SIZE, if response.hovered() { GREEN } else { color });
+        if response.hovered() {
+            ui.painter().hline(drawn.x_range(), drawn.bottom() + 1.0, Stroke::new(1.0, GREEN));
+        }
+        (drawn.right(), response.clicked())
+    };
+    let (mut x, home) = link(ui, full.left(), "steam-optimizer", 0, ORANGE);
+    if home {
+        crumb = Some(0);
+    }
+    x += 10.0;
+    let parts: Vec<&str> = path.split('/').collect();
+    for (index, part) in parts.iter().enumerate() {
+        if index > 0 {
+            x = text(ui, Pos2::new(x, top), Align2::LEFT_CENTER, "/", SIZE, DIM).right();
+        }
+        if index + 1 == parts.len() {
+            x = text(ui, Pos2::new(x, top), Align2::LEFT_CENTER, part, SIZE, TEXT).right();
+        } else {
+            let (end, clicked) = link(ui, x, part, index + 1, TEXT);
+            x = end;
+            if clicked {
+                crumb = Some(index);
+            }
+        }
+    }
     let machine;
     let right = match right {
         Some(right) => right,
@@ -338,7 +388,25 @@ pub(super) fn screen(app: &App, ui: &Ui, path: &str, right: Option<&str>) -> Scr
     text(ui, Pos2::new(full.right(), top), Align2::RIGHT_CENTER, right, SIZE, DIM);
     let bottom = full.bottom() - 22.0;
     let body = Rect::from_min_max(Pos2::new(full.left(), top + 30.0), Pos2::new(full.right(), bottom - 38.0));
-    Screen { body, full, bottom }
+    Screen { body, full, bottom, crumb }
+}
+
+/// Go where a clicked part of the path leads: the library, or the game's
+/// own screen. Returns true if it led anywhere.
+pub(super) fn follow(app: &mut App, crumb: Option<usize>, appid: Option<u32>) -> bool {
+    match (crumb, appid) {
+        (Some(0 | 1), _) => {
+            app.path.on = false;
+            app.page = Page::Home;
+            true
+        }
+        (Some(2), Some(appid)) => {
+            app.path.on = false;
+            app.open_tools(appid, GameTab::Optimize);
+            true
+        }
+        _ => false,
+    }
 }
 
 impl Screen {
