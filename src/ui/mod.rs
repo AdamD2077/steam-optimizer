@@ -1147,7 +1147,19 @@ impl eframe::App for App {
 
         // The terminal look: each of its screens is one page of text.
         let terminal = (self.settings.terminal_look || self.force_terminal) && !self.force_grid;
-        if terminal && matches!(self.page, Page::Home | Page::Settings | Page::Game(_)) {
+        // A game's Optimize screen has one too; its details stay in the
+        // standard look, one key away.
+        let details_id = egui::Id::unique("terminal-details");
+        let optimize = match self.page {
+            Page::Tools(appid) if self.game_tab == (appid, game::GameTab::Optimize) => {
+                ui.ctx().data(|data| data.get_temp::<u32>(details_id)) != Some(appid)
+            }
+            _ => {
+                ui.ctx().data_mut(|data| data.remove::<u32>(details_id));
+                false
+            }
+        };
+        if terminal && (optimize || matches!(self.page, Page::Home | Page::Settings | Page::Game(_))) {
             if self.last_page != Some((self.page, self.game_tab.1)) {
                 self.last_page = Some((self.page, self.game_tab.1));
                 theme::restart_enter(ui.ctx());
@@ -1157,6 +1169,17 @@ impl eframe::App for App {
                 match self.page {
                     Page::Settings => term_settings::show(self, ui),
                     Page::Game(appid) => term_game::show(self, ui, appid),
+                    Page::Tools(appid) => {
+                        let Some(game) = self.library.games.iter().find(|g| g.appid == appid).cloned() else {
+                            self.page = Page::Home;
+                            return;
+                        };
+                        optimize::prepare(self, &game);
+                        if optimize::terminal_page(self, ui, &game) {
+                            ui.ctx().data_mut(|data| data.insert_temp(details_id, appid));
+                        }
+                        optimize::handle_action(self, &game, ui.ctx());
+                    }
                     _ => terminal::show(self, ui),
                 }
             });

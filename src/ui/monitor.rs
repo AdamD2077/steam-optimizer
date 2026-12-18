@@ -776,3 +776,83 @@ fn session_row(
     }
     clicked
 }
+
+/// One launch switch, for the terminal look.
+pub(super) struct Switch {
+    pub label: &'static str,
+    pub hint: &'static str,
+    pub on: bool,
+    pub change: Launch,
+}
+
+/// The switches for how a game is started, as `launch_card` offers them.
+pub(super) fn switches(app: &mut App, game: &Game) -> Result<Vec<Switch>, String> {
+    if app.monitor.as_ref().is_none_or(|view| view.appid != game.appid) {
+        app.reload_monitor(game.appid);
+    }
+    let Some(view) = &app.monitor else { return Ok(Vec::new()) };
+    let options = view.launch.clone()?;
+    let current = options.as_deref().unwrap_or_default();
+    let gamemode = app.scan.as_ref().is_some_and(|scan| scan.tools.gamemode.installed);
+    let vendors: Option<Vec<&str>> = app.scan.as_ref().map(|scan| scan.gpus.iter().map(|gpu| gpu.vendor.as_str()).collect());
+    let wayland = app.scan.as_ref().is_none_or(|scan| scan.session.session_type.as_deref() == Some("wayland"));
+    let mut list = Vec::new();
+    for tweak in Tweak::ALL {
+        if (tweak.needs_proton() && game.is_native()) || (tweak == Tweak::GameMode && !gamemode) {
+            continue;
+        }
+        let on = launch::is_on(current, tweak);
+        if !on && vendors.as_ref().is_some_and(|vendors| !tweak.fits(vendors, wayland)) {
+            continue;
+        }
+        list.push(Switch { label: tweak.label(), hint: tweak.hint(), on, change: Launch::Tweak(tweak, !on) });
+    }
+    if can_record(game) {
+        let on = monitor::is_enabled(current);
+        list.push(Switch {
+            label: "Record sessions",
+            hint: "MangoHud logs every frame while you play. This adds a prefix to the game's launch options and \
+                   keeps the options you already have.",
+            on,
+            change: Launch::Recording(!on),
+        });
+        if on {
+            let show = !monitor::hud_hidden(current);
+            list.push(Switch {
+                label: "Show HUD in game",
+                hint: "MangoHud's overlay with frame rate and load. Off hides it; the session is still recorded. \
+                       Right Shift + F12 toggles it in game.",
+                on: show,
+                change: Launch::Hud(!show),
+            });
+        }
+    }
+    Ok(list)
+}
+
+/// The newest recorded session, for the terminal look.
+pub(super) enum Last {
+    NoMangoHud,
+    Nothing,
+    Unreadable(String),
+    Session { when: String, length: String, avg: f64, low: f64, gpu: Option<f64>, cpu: Option<f64>, vram: Option<f64> },
+}
+
+pub(super) fn last_session(app: &App) -> Last {
+    if app.scan.as_ref().is_some_and(|scan| !scan.tools.mangohud.installed) {
+        return Last::NoMangoHud;
+    }
+    match app.monitor.as_ref().and_then(|view| view.logs.first()) {
+        Some((file, Ok(stats))) => Last::Session {
+            when: fmt::when(file.modified),
+            length: fmt::elapsed(stats.duration_s as u64),
+            avg: stats.fps_avg,
+            low: stats.fps_low_1,
+            gpu: stats.gpu_load_avg,
+            cpu: stats.cpu_load_avg,
+            vram: stats.vram_used_max_gb,
+        },
+        Some((_, Err(error))) => Last::Unreadable(error.clone()),
+        None => Last::Nothing,
+    }
+}

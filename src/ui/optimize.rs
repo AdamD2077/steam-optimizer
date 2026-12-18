@@ -2552,6 +2552,777 @@ pub(super) fn changes_tab(app: &mut App, ui: &mut Ui, game: &Game) {
 /// file from its backup is possible instead.
 pub type UndoErrors = BTreeMap<u64, (String, bool)>;
 
+// ---------------------------------------------------------------------
+// The terminal look: the same runs, reviews and switches as the page
+// above, as one screen of text driven from the keyboard.
+
+/// What a key or a click on a key asks for.
+#[derive(Clone, Copy, PartialEq)]
+enum Do {
+    Yes,
+    No,
+    CloseApply,
+    KeepOpen,
+    CloseSave,
+    CancelPrompt,
+    StartSteam,
+    Go,
+    Graphics,
+    Again,
+    Fix,
+    Analyze,
+    Details,
+    Cancel,
+    Dismiss,
+}
+
+/// Whether the terminal look is showing its graphics screen for a game.
+fn graphics_flag(appid: u32) -> egui::Id {
+    egui::Id::unique(("terminal-graphics", appid))
+}
+
+pub(super) fn terminal_page(app: &mut App, ui: &mut Ui, game: &Game) -> bool {
+    use super::terminal::{self as term, DIM, EDGE, GREEN, ON_GREEN, ORANGE, SIZE, TEXT};
+    use egui::{Align2, Key, Pos2};
+    let appid = game.appid;
+    // The environment variable is for `--screenshot`.
+    let forced = std::env::var_os("STEAM_OPTIMIZER_SCREEN").is_some_and(|screen| screen == "graphics");
+    if forced || ui.ctx().data(|data| data.get_temp::<bool>(graphics_flag(appid))).unwrap_or(false) {
+        if terminal_graphics(app, ui, game) {
+            ui.ctx().data_mut(|data| data.remove::<bool>(graphics_flag(appid)));
+        }
+        return false;
+    }
+    if game.on_steam() && !game.is_native() {
+        app.fetcher.request(crate::net::Job::ProtonDb(appid));
+    }
+    let anti_cheat = app.anti_cheat(game);
+    let switches = super::monitor::switches(app, game);
+    let (mut own, other) = match app.session.take() {
+        Some(session) if session.appid == appid => (Some(session), None),
+        other => (None, other),
+    };
+    let busy_elsewhere = other.as_ref().filter(|s| s.is_running()).map(|s| s.game_name.clone());
+    let running = own.as_ref().is_some_and(Session::is_running) || busy_elsewhere.is_some();
+    let ready = app.scan.is_some() && busy_elsewhere.is_none();
+    let finding = own.as_ref().and_then(|s| s.plan.as_ref()).map(|plan| plan.finding.clone()).filter(|f| !f.is_empty());
+
+    let mut screen = term::screen(app, ui, &format!("~/library/{}", super::term_game::slug(&game.name)), None);
+    let note = if game.is_native() {
+        "native linux".to_owned()
+    } else {
+        app.info(appid).tier.clone().flatten().map(|tier| format!("protondb {tier}")).unwrap_or_default()
+    };
+    screen.title(ui, &game.name, &note);
+
+    // What is in the way, and the question that waits for an answer.
+    let launcher = app.launcher_name;
+    let closing = app.steam_closing.is_some();
+    let mut notes: Vec<String> = Vec::new();
+    let mut prompt: Vec<(&str, String, Do, Key)> = Vec::new();
+    if !anti_cheat.is_empty() {
+        notes.push(format!("anti-cheat: {}. changed files, launch options or Proton builds can block online play.", anti_cheat.join(", ")));
+    }
+    if closing {
+        notes.push(format!("closing {launcher}…"));
+    }
+    if let Some(error) = &app.steam_error {
+        notes.push(error.clone());
+    }
+    for error in [&app.monitor_error, &app.journal_error].into_iter().flatten() {
+        notes.push(error.clone());
+    }
+    if let Some((_, Err(error))) = app.launch.as_ref().filter(|(id, _)| *id == appid) {
+        notes.push(format!("the game did not start: {error}"));
+    }
+    let review = match own.as_ref() {
+        Some(Session { state: State::Review(review), .. }) => Some(review),
+        _ => None,
+    };
+    if let Some(reason) = review.and_then(|review| review.apply_blocked.as_ref()) {
+        notes.push(reason.clone());
+    }
+    if app.wants_start == Some(appid) {
+        if anti_cheat.is_empty() {
+            app.pending_action = Some(if app.wants_fix { Action::Fix } else { Action::Start });
+            app.wants_start = None;
+            app.wants_fix = false;
+        } else {
+            let question = if app.wants_fix { "look for a fix anyway?" } else { "optimize it anyway?" };
+            notes.push(format!("this game uses anti-cheat. {question}"));
+            prompt = vec![("![Y]", "yes".to_owned(), Do::Yes, Key::Y), ("[N]", "cancel".to_owned(), Do::No, Key::N)];
+        }
+    }
+    if prompt.is_empty() && review.is_some_and(|review| review.steam_prompt) && !closing {
+        let name = review.map_or("Steam", |review| review.launcher);
+        notes.push(format!("{name} is running. files are applied; Proton and launch options can only be saved while it is closed. closing it stops any download."));
+        prompt = vec![
+            ("![C]", format!("close {name} and apply"), Do::CloseApply, Key::C),
+            ("[K]", "I'll set them myself".to_owned(), Do::KeepOpen, Key::K),
+        ];
+    }
+    if prompt.is_empty() && app.monitor_prompt.is_some_and(|(id, _)| id == appid) && !closing {
+        notes.push(format!("{launcher} is running. this switch can only change while it is closed. closing it stops any download."));
+        prompt = vec![
+            ("![C]", format!("close {launcher} and save"), Do::CloseSave, Key::C),
+            ("[N]", "cancel".to_owned(), Do::CancelPrompt, Key::N),
+        ];
+    }
+    for note in &notes {
+        let height = term::wrapped(ui, screen.body.min, screen.body.width(), note, SIZE, ORANGE);
+        screen.body.min.y += height + 8.0;
+    }
+    if !notes.is_empty() {
+        screen.body.min.y += 6.0;
+    }
+
+    let free = term::keys_free(ui);
+    let asking = !prompt.is_empty();
+    let zone_id = egui::Id::unique("terminal-optimize-zone");
+    let mut in_switches = ui.ctx().data(|data| data.get_temp::<bool>(zone_id)).unwrap_or(false);
+    let at_id = egui::Id::unique("terminal-optimize-switch");
+    let mut at = ui.ctx().data(|data| data.get_temp::<usize>(at_id)).unwrap_or(0);
+    let count = switches.as_ref().map_or(0, Vec::len);
+    at = at.min(count.saturating_sub(1));
+    if free && !asking && term::pressed(ui, Key::Tab) && count > 0 {
+        in_switches = !in_switches;
+    }
+    let has_plan = matches!(own.as_ref(), Some(Session { state: State::Review(_), plan: Some(_), .. }));
+    if !has_plan && count > 0 {
+        in_switches = true;
+    }
+
+    let (left, right) = term::split(screen.body, 420.0);
+    let inner = term::panel(ui, left);
+    let mut y = inner.top();
+    let mut dismissed = false;
+    let mut enter = "";
+    let mut can_enter = false;
+    let mut keys: Vec<(&str, String, Do, Key)> = Vec::new();
+    let heading = |ui: &Ui, y: &mut f32, words: &str, extra: &str| {
+        let drawn = term::text(ui, Pos2::new(inner.left(), *y + 10.0), Align2::LEFT_CENTER, words, SIZE, DIM);
+        term::text(ui, Pos2::new(drawn.right() + 14.0, *y + 10.0), Align2::LEFT_CENTER, extra, SIZE, ORANGE);
+        *y += 32.0;
+    };
+
+    if app.backends.is_empty() {
+        heading(ui, &mut y, "1 · AUTO OPTIMIZE", "");
+        y += term::wrapped(ui, Pos2::new(inner.left(), y), inner.width(), "No AI command-line tool found. Install Claude Code (claude) or Codex (codex), log in to it once in a terminal, then restart this app.", SIZE, ORANGE) + 16.0;
+    } else {
+        match own.as_mut() {
+            None => {
+                heading(ui, &mut y, "1 · NOT OPTIMIZED YET", "");
+                let words = match &busy_elsewhere {
+                    Some(name) => format!("{name} is being optimized. Start this one when it is done."),
+                    None if app.scan.is_none() => "Waiting for the system scan to finish.".to_owned(),
+                    None => "The AI researches this game for your hardware, reads its config files and works out settings for five levels between performance and quality. A few minutes. Nothing changes until you press apply.".to_owned(),
+                };
+                y += term::wrapped(ui, Pos2::new(inner.left(), y), inner.width(), &words, SIZE, TEXT) + 16.0;
+                enter = "find the best settings";
+                can_enter = ready;
+                keys.push(("[?]", "won't start".to_owned(), Do::Fix, Key::Questionmark));
+            }
+            Some(session) => {
+                let Session { state, plan, level, backend, log, .. } = session;
+                match state {
+                    State::Running { started, .. } => {
+                        heading(ui, &mut y, "1 · WORKING", &format!("{backend} · {}", fmt::elapsed(started.elapsed().as_secs())));
+                        let room = ((inner.bottom() - y - 200.0) / 24.0).max(3.0) as usize;
+                        if log.is_empty() {
+                            term::text(ui, Pos2::new(inner.left(), y + 10.0), Align2::LEFT_CENTER, "waiting for the AI…", SIZE, DIM);
+                        }
+                        for (index, line) in log.iter().rev().take(room).rev().enumerate() {
+                            let rect = Rect::from_min_size(Pos2::new(inner.left(), y + index as f32 * 24.0), egui::vec2(inner.width(), 22.0));
+                            let newest = index + 1 == room.min(log.len());
+                            term::clipped(ui, rect, &line.text, SIZE, if newest { TEXT } else { DIM });
+                        }
+                        y += room as f32 * 24.0 + 12.0;
+                        term::text(ui, Pos2::new(inner.left(), y), Align2::LEFT_CENTER, "takes a few minutes. you can leave this screen; it keeps going.", SIZE, DIM);
+                        y += 28.0;
+                        keys.push(("[C]", "cancel".to_owned(), Do::Cancel, Key::C));
+                        ui.ctx().request_repaint_after(Duration::from_secs(1));
+                    }
+                    State::Failed(message) => {
+                        heading(ui, &mut y, "1 · THE RUN DID NOT FINISH", "");
+                        y += term::wrapped(ui, Pos2::new(inner.left(), y), inner.width(), message, SIZE, ORANGE) + 16.0;
+                        enter = "try again";
+                        can_enter = ready;
+                        keys.push(("[X]", "dismiss".to_owned(), Do::Dismiss, Key::X));
+                    }
+                    State::Review(review) => {
+                        let level_now = (*level).min(LEVELS.len() - 1);
+                        let custom = plan.as_ref().is_some_and(|plan| !plan.custom.is_empty());
+                        heading(ui, &mut y, "1 · PICK A PRESET", if custom { "custom" } else { "" });
+                        let fps: Vec<Option<u32>> = plan
+                            .as_ref()
+                            .map(|plan| plan.levels.iter().map(|level| level.expected_fps.map(|fps| fps.avg)).collect())
+                            .unwrap_or_default();
+                        let best = fps.iter().flatten().copied().max().unwrap_or(0).max(1) as f32;
+                        let fill = theme::fill_in(ui);
+                        let mut picked = None;
+                        for (index, name) in LEVELS.iter().enumerate() {
+                            let rect = Rect::from_min_size(Pos2::new(inner.left(), y), egui::vec2(inner.width(), 40.0));
+                            y += 40.0;
+                            let chosen = index == level_now;
+                            let (response, main, _) = term::row(ui, rect, ("preset", index), chosen, name);
+                            if response.clicked() && !chosen {
+                                picked = Some(index);
+                            }
+                            let middle = rect.center().y;
+                            if chosen && !in_switches {
+                                term::text(ui, Pos2::new(rect.left(), middle), Align2::LEFT_CENTER, ">", SIZE, ON_GREEN);
+                            }
+                            term::text(ui, Pos2::new(rect.left() + 22.0, middle), Align2::LEFT_CENTER, name, SIZE, main);
+                            let figure = fps.get(index).copied().flatten();
+                            let words = figure.map_or("—".to_owned(), |fps| format!("{fps} FPS"));
+                            term::text(ui, Pos2::new(rect.right(), middle), Align2::RIGHT_CENTER, &words, SIZE, main);
+                            let bar = Rect::from_min_max(Pos2::new(rect.left() + 200.0, middle - 5.0), Pos2::new(rect.right() - 90.0, middle + 5.0));
+                            if bar.width() > 30.0 {
+                                term::bar(ui, bar, figure.map_or(0.0, |fps| fps as f32 / best) * fill, chosen);
+                            }
+                        }
+                        if free && !asking && !in_switches {
+                            let step = term::step(ui, level_now, LEVELS.len());
+                            if step != level_now {
+                                picked = Some(step);
+                            }
+                        }
+                        if let Some(level) = picked {
+                            app.pending_action = Some(Action::Level(level));
+                        }
+                        y += 10.0;
+                        let clip = Rect::from_min_size(Pos2::new(inner.left(), y), egui::vec2(inner.width(), 42.0));
+                        let painter = ui.painter().with_clip_rect(clip);
+                        let galley = painter.layout(review.proposal.summary.clone(), theme::mono(SIZE), DIM, clip.width());
+                        painter.galley(clip.min, galley, DIM);
+                        y += 52.0;
+                        let selected = review.selected();
+                        can_enter = app.steam_closing.is_none() && (selected == 0 || app.store.is_some());
+                        enter = if selected > 0 { "apply & launch" } else { "play" };
+                        let ticked = match (selected, review.tickable()) {
+                            (0, 0) => "nothing to apply: the game already has these settings.".to_owned(),
+                            (0, _) => "nothing ticked.".to_owned(),
+                            (1, _) => "1 change to apply. files are backed up first; every change can be undone.".to_owned(),
+                            (n, _) => format!("{n} changes to apply. files are backed up first; every change can be undone."),
+                        };
+                        y += term::wrapped(ui, Pos2::new(inner.left(), y), inner.width(), &ticked, SIZE, if selected > 0 { TEXT } else { DIM }) + 18.0;
+                        keys.push(("[S]", "all settings".to_owned(), Do::Graphics, Key::S));
+                        keys.push(("[R]", "run again".to_owned(), Do::Again, Key::R));
+                        keys.push(("[?]", "won't start".to_owned(), Do::Fix, Key::Questionmark));
+                    }
+                }
+            }
+        }
+    }
+
+    // How the game is started.
+    let mut toggled = None;
+    heading(ui, &mut y, "2 · LAUNCH OPTIONS", if in_switches && has_plan { "[Tab] back to presets" } else if has_plan && count > 0 { "[Tab]" } else { "" });
+    match &switches {
+        Err(error) => {
+            y += term::wrapped(ui, Pos2::new(inner.left(), y), inner.width(), error, SIZE, ORANGE) + 12.0;
+        }
+        Ok(list) => {
+            let columns = if inner.width() > 620.0 { 3 } else { 2 };
+            let width = inner.width() / columns as f32;
+            if free && !asking && in_switches && count > 0 {
+                let dx = i32::from(term::pressed(ui, Key::ArrowRight) | term::pressed(ui, Key::L)) - i32::from(term::pressed(ui, Key::ArrowLeft) | term::pressed(ui, Key::H));
+                let dy = i32::from(term::pressed(ui, Key::ArrowDown) | term::pressed(ui, Key::J)) - i32::from(term::pressed(ui, Key::ArrowUp) | term::pressed(ui, Key::K));
+                let moved = at as i32 + dx + dy * columns;
+                if (0..count as i32).contains(&moved) {
+                    at = moved as usize;
+                }
+                if term::pressed(ui, Key::Space) {
+                    toggled = Some(at);
+                }
+            }
+            for (index, switch) in list.iter().enumerate() {
+                let cell = Rect::from_min_size(
+                    Pos2::new(inner.left() + (index as i32 % columns) as f32 * width, y + (index as i32 / columns) as f32 * 40.0),
+                    egui::vec2(width - 12.0, 40.0),
+                );
+                let response = ui
+                    .interact(cell, ui.scope_id().with(("switch", index)), egui::Sense::click())
+                    .on_hover_cursor(egui::CursorIcon::PointingHand)
+                    .on_hover_text(switch.hint);
+                response.widget_info(|| egui::WidgetInfo::selected(egui::Role::CheckBox, !closing, switch.on, switch.label));
+                if response.clicked() {
+                    toggled = Some(index);
+                    at = index;
+                }
+                let here = in_switches && index == at;
+                if here {
+                    ui.painter().rect_stroke(cell, 0.0, egui::Stroke::new(1.0, ORANGE), egui::StrokeKind::Inside);
+                } else if response.hovered() {
+                    ui.painter().rect_filled(cell, 0.0, term::TRACK);
+                }
+                let (mark, color) = if switch.on { ("[x]", GREEN) } else { ("[ ]", DIM) };
+                let drawn = term::text(ui, Pos2::new(cell.left() + 8.0, cell.center().y), Align2::LEFT_CENTER, mark, SIZE, color);
+                let room = Rect::from_min_max(Pos2::new(drawn.right() + 10.0, cell.top()), cell.max);
+                term::clipped(ui, room, switch.label, SIZE, TEXT);
+            }
+            y += count.div_ceil(columns as usize) as f32 * 40.0 + 8.0;
+            if in_switches {
+                if let Some(switch) = list.get(at) {
+                    y += term::wrapped(ui, Pos2::new(inner.left(), y), inner.width(), &format!("[Space] switches it. {}", switch.hint), SIZE, DIM) + 8.0;
+                }
+            }
+            if closing {
+                toggled = None;
+            }
+        }
+    }
+    let _ = y;
+
+    // What the plan would save in the launcher itself.
+    if let Some(Session { state: State::Review(review), .. }) = own.as_ref() {
+        let mut lines = Vec::new();
+        for (label, item) in [("proton", &review.proton), ("launch", &review.launch)] {
+            let Some(item) = item else { continue };
+            let name = |value: Option<String>| value.filter(|v| !v.is_empty()).unwrap_or_else(|| "default".to_owned());
+            let target = match &item.target {
+                Some(Setting::Proton(build)) => name(build.clone()),
+                Some(Setting::LaunchOptions(options)) => name(options.clone()),
+                None => "the AI's pick".to_owned(),
+            };
+            let (state, color) = match (&item.status, &item.blocked) {
+                (Status::Applied, _) => ("applied".to_owned(), GREEN),
+                (Status::Failed(error), _) => (error.clone(), ORANGE),
+                (_, Some(reason)) => (format!("cannot be applied: {reason}"), ORANGE),
+                (Status::Pending, None) if item.ticked => ("will be set".to_owned(), TEXT),
+                (Status::Pending, None) => ("not ticked".to_owned(), DIM),
+            };
+            lines.push((label, format!("{} -> {target}", name(item.current.clone())), state, color));
+        }
+        // Laid out from the bottom up: each has a line for the change and
+        // one, wrapped, for where it stands.
+        let mut bottom = inner.bottom();
+        for (label, change, state, color) in lines.iter().rev() {
+            let galley = ui.painter().layout(state.clone(), theme::mono(SIZE), *color, inner.width() - 76.0);
+            bottom -= galley.size().y;
+            ui.painter().galley(Pos2::new(inner.left() + 76.0, bottom), galley, *color);
+            bottom -= 26.0;
+            term::text(ui, Pos2::new(inner.left(), bottom + 12.0), Align2::LEFT_CENTER, label, SIZE, DIM);
+            let room = Rect::from_min_max(Pos2::new(inner.left() + 76.0, bottom), Pos2::new(inner.right(), bottom + 24.0));
+            term::clipped(ui, room, change, SIZE, TEXT);
+            bottom -= 10.0;
+        }
+        if !lines.is_empty() {
+            ui.painter().hline(inner.x_range(), bottom, egui::Stroke::new(1.0, EDGE));
+        }
+    }
+
+    // The newest recorded session.
+    let inner = term::panel(ui, right);
+    let mut y = inner.top();
+    let can_analyze = !running && app.scan.is_some() && !app.backends.is_empty();
+    match super::monitor::last_session(app) {
+        super::monitor::Last::Session { when, length, avg, low, gpu, cpu, vram } => {
+            term::text(ui, Pos2::new(inner.left(), y + 10.0), Align2::LEFT_CENTER, &format!("LAST SESSION · {when} · {length}"), SIZE, DIM);
+            y += 44.0;
+            let first = term::text(ui, Pos2::new(inner.left(), y), Align2::LEFT_TOP, &format!("{avg:.0}"), 60.0, GREEN);
+            term::text(ui, Pos2::new(inner.left(), first.bottom() + 12.0), Align2::LEFT_CENTER, "avg FPS", SIZE, DIM);
+            let second = Pos2::new((first.right() + 40.0).max(inner.left() + 150.0), y);
+            term::text(ui, second, Align2::LEFT_TOP, &format!("{low:.0}"), 60.0, ORANGE);
+            term::text(ui, Pos2::new(second.x, first.bottom() + 12.0), Align2::LEFT_CENTER, "1% low", SIZE, DIM);
+            y = first.bottom() + 44.0;
+            for (label, load) in [("gpu", gpu), ("cpu", cpu)] {
+                let Some(load) = load else { continue };
+                term::text(ui, Pos2::new(inner.left(), y), Align2::LEFT_CENTER, label, SIZE, DIM);
+                term::text(ui, Pos2::new(inner.right(), y), Align2::RIGHT_CENTER, &format!("{load:.0}%"), SIZE, TEXT);
+                term::bar(ui, Rect::from_min_max(Pos2::new(inner.left() + 54.0, y - 6.0), Pos2::new(inner.right() - 58.0, y + 6.0)), load as f32 / 100.0, false);
+                y += 28.0;
+            }
+            if let Some(vram) = vram {
+                term::text(ui, Pos2::new(inner.left(), y), Align2::LEFT_CENTER, "vram", SIZE, DIM);
+                term::text(ui, Pos2::new(inner.left() + 54.0, y), Align2::LEFT_CENTER, &format!("{vram:.1} GB"), SIZE, TEXT);
+                y += 28.0;
+            }
+            y += 8.0;
+            if let Some(finding) = &finding {
+                term::wrapped(ui, Pos2::new(inner.left(), y), inner.width(), finding, SIZE, ORANGE);
+            }
+            if can_analyze {
+                keys.push(("[N]", "analyze this session".to_owned(), Do::Analyze, Key::N));
+            }
+        }
+        other => {
+            term::text(ui, Pos2::new(inner.left(), y + 10.0), Align2::LEFT_CENTER, "LAST SESSION", SIZE, DIM);
+            y += 44.0;
+            let (words, color) = match other {
+                super::monitor::Last::NoMangoHud => ("MangoHud is missing. Install it in My PC.".to_owned(), ORANGE),
+                super::monitor::Last::Unreadable(error) => (error, ORANGE),
+                _ => ("No session recorded yet. Switch on Record sessions and play for a minute.".to_owned(), DIM),
+            };
+            y += term::wrapped(ui, Pos2::new(inner.left(), y), inner.width(), &words, SIZE, color) + 16.0;
+            if let Some(finding) = &finding {
+                term::wrapped(ui, Pos2::new(inner.left(), y), inner.width(), finding, SIZE, ORANGE);
+            }
+        }
+    }
+
+    // The keys along the bottom: a waiting question takes their place.
+    let mut bar: Vec<(&str, String, Do, Key)> = Vec::new();
+    if asking {
+        bar = prompt;
+    } else {
+        if app.steam_closed_by_app && !closing {
+            bar.push(("![T]", format!("start {launcher}"), Do::StartSteam, Key::T));
+        }
+        if !enter.is_empty() && can_enter {
+            bar.push(("![Enter]", enter.to_owned(), Do::Go, Key::Enter));
+        }
+        bar.append(&mut keys);
+        bar.push(("[D]", "details".to_owned(), Do::Details, Key::D));
+    }
+    let shown: Vec<(&str, &str)> = bar.iter().map(|(key, what, ..)| (*key, what.as_str())).collect();
+    let mut chosen = screen.hints(ui, &shown, "[Esc] back").map(|index| bar[index].2);
+    if free {
+        for (_, _, what, key) in &bar {
+            if term::pressed(ui, *key) {
+                chosen = Some(*what);
+            }
+        }
+    }
+    let back = free && term::pressed(ui, Key::Escape);
+    ui.ctx().data_mut(|data| {
+        data.insert_temp(zone_id, in_switches);
+        data.insert_temp(at_id, at);
+    });
+
+    if chosen == Some(Do::Cancel) {
+        if let Some(Session { state: State::Running { cancel, .. }, .. }) = own.as_ref() {
+            cancel.cancel();
+        }
+    }
+    if chosen == Some(Do::Dismiss) {
+        dismissed = true;
+    }
+    let failed = matches!(own.as_ref(), Some(Session { state: State::Failed(_), .. }));
+    let reviewing = matches!(own.as_ref(), Some(Session { state: State::Review(_), .. }));
+    app.session = if dismissed { other } else { own.or(other) };
+
+    if let (Some(index), Ok(list)) = (toggled, &switches) {
+        if let Some(switch) = list.get(index) {
+            app.pending_action = Some(Action::Monitor(super::monitor::Action::Set(switch.change)));
+        }
+    }
+    let mut details = false;
+    match chosen {
+        Some(Do::Yes) => {
+            app.pending_action = Some(if app.wants_fix { Action::Fix } else { Action::Start });
+            app.wants_start = None;
+            app.wants_fix = false;
+        }
+        Some(Do::No) => {
+            app.wants_start = None;
+            app.wants_fix = false;
+        }
+        Some(Do::CloseApply) => app.pending_action = Some(Action::CloseSteamAndApply),
+        Some(Do::KeepOpen) => app.pending_action = Some(Action::KeepSteamOpen),
+        Some(Do::CloseSave) => {
+            if let Some((_, change)) = app.monitor_prompt {
+                app.pending_action = Some(Action::Monitor(super::monitor::Action::CloseSteamAndSet(change)));
+            }
+        }
+        Some(Do::CancelPrompt) => app.pending_action = Some(Action::Monitor(super::monitor::Action::CancelPrompt)),
+        Some(Do::StartSteam) => app.pending_action = Some(Action::StartSteam),
+        Some(Do::Go) if reviewing => {
+            // Apply what is ticked; start the game only if nothing is left
+            // waiting for an answer and nothing failed.
+            app.apply_selected(appid);
+            let clean = match &app.session {
+                Some(Session { state: State::Review(review), .. }) => {
+                    !review.steam_prompt
+                        && review.apply_blocked.is_none()
+                        && !review.items.iter().any(|item| matches!(item.status, Status::Failed(_)))
+                        && ![&review.proton, &review.launch].into_iter().flatten().any(|item| matches!(item.status, Status::Failed(_)))
+                }
+                _ => false,
+            };
+            if clean && app.steam_closing.is_none() {
+                app.play(appid);
+            }
+        }
+        Some(Do::Go) | Some(Do::Again) => {
+            if app.scan.is_some() {
+                app.wants_start = Some(appid);
+                app.wants_fix = false;
+            }
+            let _ = failed;
+        }
+        Some(Do::Fix) => {
+            if app.scan.is_some() {
+                app.wants_start = Some(appid);
+                app.wants_fix = true;
+            }
+        }
+        Some(Do::Graphics) => {
+            ui.ctx().data_mut(|data| data.insert_temp(graphics_flag(appid), true));
+        }
+        Some(Do::Analyze) => app.pending_action = Some(Action::Monitor(super::monitor::Action::Analyze(0))),
+        Some(Do::Details) => details = true,
+        Some(Do::Cancel) | Some(Do::Dismiss) | None => {}
+    }
+    if back {
+        app.go_back();
+    }
+    details
+}
+
+/// The game's graphics menu in the terminal look. Returns true when the
+/// user leaves it.
+fn terminal_graphics(app: &mut App, ui: &mut Ui, game: &Game) -> bool {
+    use super::terminal::{self as term, DIM, ON_GREEN, ORANGE, SIZE, TEXT};
+    use egui::{Align2, Key, Pos2};
+    const ROW: f32 = 44.0;
+    let appid = game.appid;
+    let free = term::keys_free(ui);
+    let mut leave = free && term::pressed(ui, Key::Escape);
+    let session = app.session.take();
+    let Some(Session { state: State::Review(review), plan: Some(plan), level, .. }) = session.as_ref().filter(|s| s.appid == appid) else {
+        app.session = session;
+        return true;
+    };
+    let level = (*level).min(LEVELS.len() - 1);
+    let count = review.menu.len().min(plan.settings.len());
+    let changing = review.menu.iter().filter(|row| row.item.is_some()).count();
+    let status = match changing {
+        0 => "as in the game now".to_owned(),
+        1 => "1 to change".to_owned(),
+        n => format!("{n} to change"),
+    };
+    let path = format!("~/library/{}/settings", super::term_game::slug(&game.name));
+    let mut screen = term::screen(app, ui, &path, Some(&status));
+
+    // The costly ones on the left, the rest by section on the right.
+    let costly: Vec<usize> = (0..count).filter(|i| plan.settings[*i].cost.trim().eq_ignore_ascii_case("high")).collect();
+    let mut groups: Vec<(String, Vec<usize>)> = Vec::new();
+    for index in (0..count).filter(|i| !costly.contains(i)) {
+        let name = plan.settings[index].group.trim().to_lowercase();
+        let name = if name.is_empty() { "other".to_owned() } else { name };
+        match groups.iter_mut().find(|(group, _)| *group == name) {
+            Some((_, members)) => members.push(index),
+            None => groups.push((name, vec![index])),
+        }
+    }
+    let note = if count == 0 { String::new() } else { format!("{count} settings · {} matter most", costly.len()) };
+    screen.title(ui, "Graphics settings", &note);
+
+    if count == 0 {
+        let inner = term::panel(ui, screen.body);
+        let height = term::wrapped(ui, inner.min, inner.width(), "No settings file found for this game.", SIZE, TEXT);
+        term::wrapped(
+            ui,
+            inner.min + egui::vec2(0.0, height + 12.0),
+            inner.width(),
+            "The list is read from the game's own settings file. Most games only write that file after they have run once and a graphics setting was changed. Start the game once, change one graphics setting, then run again.",
+            SIZE,
+            DIM,
+        );
+        screen.hints(ui, &[], "[Esc] back");
+        app.session = session;
+        return leave;
+    }
+
+    /// A line of the screen the cursor can rest on.
+    #[derive(Clone, Copy, PartialEq)]
+    enum Line {
+        Setting(usize),
+        Group(usize),
+    }
+    let open_id = egui::Id::unique(("terminal-graphics-open", appid));
+    let mut open: Vec<String> = ui.ctx().data(|data| data.get_temp(open_id)).unwrap_or_default();
+    let mut left_lines: Vec<Line> = costly.iter().map(|i| Line::Setting(*i)).collect();
+    let mut right_lines = Vec::new();
+    for (number, (name, members)) in groups.iter().enumerate() {
+        right_lines.push(Line::Group(number));
+        if open.contains(name) {
+            right_lines.extend(members.iter().map(|i| Line::Setting(*i)));
+        }
+    }
+    if left_lines.is_empty() {
+        // Nothing stands out: everything goes in one list.
+        left_lines = std::mem::take(&mut right_lines);
+    }
+    let lines: Vec<Line> = left_lines.iter().chain(&right_lines).copied().collect();
+    let at_id = egui::Id::unique(("terminal-graphics-at", appid));
+    let mut at = ui.ctx().data(|data| data.get_temp::<usize>(at_id)).unwrap_or(0).min(lines.len() - 1);
+    let before = at;
+    let mut step = 0;
+    let mut enter = false;
+    let mut reset = false;
+    if free {
+        at = term::step(ui, at, lines.len());
+        if term::pressed(ui, Key::Tab) && !right_lines.is_empty() {
+            at = if at < left_lines.len() { left_lines.len() } else { 0 };
+        }
+        step = i32::from(term::pressed(ui, Key::ArrowRight) | term::pressed(ui, Key::L)) - i32::from(term::pressed(ui, Key::ArrowLeft) | term::pressed(ui, Key::H));
+        enter = term::pressed(ui, Key::Enter) || term::pressed(ui, Key::Space);
+        reset = term::pressed(ui, Key::B);
+    }
+
+    let (left, right) = if right_lines.is_empty() { (screen.body, Rect::NOTHING) } else { term::split(screen.body, 480.0) };
+    let custom = !plan.custom.is_empty();
+    // What the cursor's setting does, under the left list.
+    let about = match lines[at] {
+        Line::Setting(setting) => {
+            let (entry, row) = (&plan.settings[setting], review.menu[setting]);
+            let item = row.item.and_then(|item| review.items.get(item));
+            let problem = item.and_then(|item| match &item.status {
+                Status::Failed(error) => Some(error.clone()),
+                _ => item.blocked.clone(),
+            });
+            match problem {
+                Some(problem) => format!("Cannot be applied: {problem}"),
+                None if row.current.is_none() => "The file no longer matches what the AI read. Run again to pick this up.".to_owned(),
+                None if entry.note.is_empty() => "* marks a value that Apply will change.".to_owned(),
+                None => entry.note.clone(),
+            }
+        }
+        Line::Group(_) => "* marks a value that Apply will change.".to_owned(),
+    };
+    let mut picked: Option<(usize, usize)> = None;
+    let mut draw = |ui: &mut Ui, pane: Rect, title: String, offset: usize, shown: &[Line], foot: &str| {
+        let inner = term::panel(ui, pane);
+        term::text(ui, Pos2::new(inner.left(), inner.top() + 10.0), Align2::LEFT_CENTER, &title, SIZE, DIM);
+        let foot_height = if foot.is_empty() { 0.0 } else { 52.0 };
+        if !foot.is_empty() {
+            term::wrapped(ui, Pos2::new(inner.left(), inner.bottom() - 44.0), inner.width(), foot, SIZE, DIM);
+        }
+        let area = Rect::from_min_max(Pos2::new(pane.left() + 12.0, inner.top() + 32.0), Pos2::new(pane.right() - 12.0, pane.bottom() - 8.0 - foot_height));
+        let mut list_ui = ui.new_child(egui::UiBuilder::new().max_rect(area));
+        egui::ScrollArea::vertical().id_salt(("terminal_graphics", offset)).auto_shrink(false).show(&mut list_ui, |ui| {
+            ui.spacing_mut().item_spacing.y = 0.0;
+            for (position, line) in shown.iter().enumerate() {
+                let index = offset + position;
+                let (rect, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), ROW), egui::Sense::hover());
+                let rect = rect.shrink2(egui::vec2(10.0, 0.0));
+                let here = index == at;
+                let name = match line {
+                    Line::Setting(setting) => plan.settings[*setting].name.as_str(),
+                    Line::Group(group) => groups[*group].0.as_str(),
+                };
+                let (response, main, quiet) = term::row(ui, rect, ("graphics", index), here, name);
+                if response.clicked() {
+                    at = index;
+                    enter = matches!(line, Line::Group(_));
+                }
+                if here && at != before {
+                    ui.scroll_to_rect(rect, None);
+                }
+                if !ui.is_rect_visible(rect) {
+                    continue;
+                }
+                let middle = rect.center().y;
+                if !here {
+                    ui.painter().hline(rect.x_range(), rect.bottom(), egui::Stroke::new(1.0, term::TRACK));
+                }
+                match line {
+                    Line::Group(group) => {
+                        let (name, members) = &groups[*group];
+                        let mark = if open.contains(name) { "-" } else { "+" };
+                        term::text(ui, Pos2::new(rect.left(), middle), Align2::LEFT_CENTER, mark, SIZE, if here { ON_GREEN } else { ORANGE });
+                        term::text(ui, Pos2::new(rect.left() + 22.0, middle), Align2::LEFT_CENTER, name, SIZE, main);
+                        let words = if members.len() == 1 { "1 setting".to_owned() } else { format!("{} settings", members.len()) };
+                        term::text(ui, Pos2::new(rect.right(), middle), Align2::RIGHT_CENTER, &words, SIZE, quiet);
+                    }
+                    Line::Setting(setting) => {
+                        let (entry, row) = (&plan.settings[*setting], review.menu[*setting]);
+                        let item = row.item.and_then(|item| review.items.get(item));
+                        let problem = item.is_some_and(|item| matches!(item.status, Status::Failed(_)) || item.blocked.is_some());
+                        let value = match row.chosen {
+                            Some(option) => entry.options[option].value.as_str(),
+                            None if entry.current.is_empty() => "unknown",
+                            None => entry.current.as_str(),
+                        };
+                        let words = if here { format!("< {value} >") } else { value.to_owned() };
+                        let color = if here {
+                            ON_GREEN
+                        } else if problem || row.current.is_none() {
+                            ORANGE
+                        } else if row.item.is_some() {
+                            term::GREEN
+                        } else if value.eq_ignore_ascii_case("off") {
+                            DIM
+                        } else {
+                            TEXT
+                        };
+                        let end = term::text(ui, Pos2::new(rect.right(), middle), Align2::RIGHT_CENTER, &words, SIZE, color);
+                        if here {
+                            term::text(ui, Pos2::new(rect.left(), middle), Align2::LEFT_CENTER, ">", SIZE, ON_GREEN);
+                        }
+                        let mark = if row.item.is_some() { "* " } else { "" };
+                        let room = Rect::from_min_max(Pos2::new(rect.left() + 22.0, rect.top()), Pos2::new(end.left() - 14.0, rect.bottom()));
+                        term::clipped(ui, room, &format!("{mark}{}", entry.name), SIZE, main);
+                    }
+                }
+            }
+        });
+    };
+    let left_title = if costly.is_empty() { format!("SETTINGS [{count}]") } else { format!("COSTS THE MOST FPS [{}]", costly.len()) };
+    draw(ui, left, left_title, 0, &left_lines, &about);
+    if !right_lines.is_empty() {
+        draw(ui, right, format!("EVERYTHING ELSE [{}]", count - costly.len()), left_lines.len(), &right_lines, "");
+    }
+
+    let mut keys = vec![("[←/→]", "change"), ("[Enter]", "open group"), ("[Tab]", "other list")];
+    let back_to = format!("back to {}", LEVELS[level].to_lowercase());
+    if custom {
+        keys.push(("[B]", &back_to));
+    }
+    match screen.hints(ui, &keys, "[Esc] back · j/k move") {
+        Some(0) => step = 1,
+        Some(1) => enter = true,
+        Some(2) if !right_lines.is_empty() => at = if at < left_lines.len() { left_lines.len() } else { 0 },
+        Some(3) => reset = true,
+        _ => {}
+    }
+
+    let at = at.min(lines.len() - 1);
+    match lines[at] {
+        Line::Group(group) if enter => {
+            let name = &groups[group].0;
+            match open.iter().position(|open| open == name) {
+                Some(position) => {
+                    open.remove(position);
+                }
+                None => open.push(name.clone()),
+            }
+        }
+        Line::Setting(setting) if step != 0 || enter => {
+            let (entry, row) = (&plan.settings[setting], review.menu[setting]);
+            if !entry.options.is_empty() {
+                let options = entry.options.len() as i32;
+                let now = row.chosen.map_or(0, |option| option as i32);
+                let next = if enter { (now + 1).rem_euclid(options) } else { (now + step).clamp(0, options - 1) };
+                if row.chosen != Some(next as usize) {
+                    picked = Some((setting, next as usize));
+                }
+            }
+        }
+        _ => {}
+    }
+    ui.ctx().data_mut(|data| {
+        data.insert_temp(open_id, open);
+        data.insert_temp(at_id, at);
+    });
+    if let Some((index, option)) = picked {
+        // A pick that equals the level's own value is no pick at all.
+        let (setting, row) = (&plan.settings[index], review.menu[index]);
+        let preset = setting.levels.get(level).and_then(|v| setting.index_of(v)).or(row.current);
+        let value = (Some(option) != preset).then(|| setting.options[option].value.clone());
+        app.pending_action = Some(Action::Choose(setting.name.clone(), value));
+    } else if reset && custom {
+        app.pending_action = Some(Action::Level(level));
+    }
+    if free && term::pressed(ui, Key::Escape) {
+        leave = true;
+    }
+    app.session = session;
+    leave
+}
+
 #[cfg(test)]
 mod tests {
     #[test]
