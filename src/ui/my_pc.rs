@@ -96,7 +96,7 @@ fn header(app: &mut App, ui: &mut Ui) -> bool {
                 None => "NOT SCANNED YET".to_owned(),
             };
             caption(ui, &when);
-            ui.label(RichText::new("My PC").font(theme::title_font(40.0)).color(theme::TEXT));
+            ui.label(RichText::new("My PC").font(theme::title_font(38.0)).color(theme::AMBER));
         });
         ui.with_layout(Layout::right_to_left(Align::Max), |ui| {
             ui.spacing_mut().item_spacing.x = 12.0;

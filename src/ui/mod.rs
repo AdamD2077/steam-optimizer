@@ -89,7 +89,6 @@ pub(crate) struct GameInfo {
     /// Unix seconds; 0 if never played.
     last_played: u64,
     achievements: Option<Achievements>,
-    artwork: steam::Artwork,
     /// ProtonDB tier. `None` until asked; `Some(None)` when unrated.
     tier: Option<Option<String>>,
     /// Anti-cheat on Linux, from the community list; `None` if not listed.
@@ -153,7 +152,6 @@ pub struct App {
     /// A game's Optimize screen was opened from its own page, so Back
     /// returns there and not to Home or the Library.
     tools_from_game: bool,
-    home: home::State,
     game_view: game_page::State,
     /// AI guides and the achievement path.
     path: path::State,
@@ -175,19 +173,19 @@ pub struct App {
     /// The process that shows pinned achievements over a running game.
     pin_overlay: Option<std::process::Child>,
     /// The page drawn last frame, to see a change of page.
-    last_page: Option<(Page, game::GameTab)>,
+    last_page: Option<(Page, bool)>,
     /// `--screenshot <file> unlock`: show a sample pop-up.
     sample_unlock: bool,
     /// Show the test look for this run, whatever Settings says.
-    force_grid: bool,
-    force_terminal: bool,
     /// The game last asked to start, when, and how that went.
     launch: Option<(u32, Result<Instant, String>)>,
-    focus_top_search: bool,
+    /// When a game was last asked to start.
+    launched: Option<Instant>,
     reload_info: bool,
-    running: Option<(u32, Instant, bool)>,
     /// The tab showing on a game page, and the game it belongs to.
-    game_tab: (u32, game::GameTab),
+    /// The game whose Optimize screen shows its details: every change
+    /// with its diff and undo, the sessions, the log and the folders.
+    details: Option<u32>,
     shot: Option<Shot>,
     library: steam::Scan,
     search: String,
@@ -281,11 +279,6 @@ impl App {
             Ok(scan) => (scan, None),
             Err(e) => (None, Some(e.to_string())),
         };
-        let tab = start
-            .game
-            .as_ref()
-            .and_then(|(_, tab)| game::GameTab::from_name(tab.as_deref()?))
-            .unwrap_or(game::GameTab::Optimize);
         let backends = agent::available_backends();
         let saved = settings::load();
         crate::steam::remote::set_enabled(saved.live_steam);
@@ -307,7 +300,6 @@ impl App {
             },
             back_to: Page::Home,
             tools_from_game: false,
-            home: home::State::default(),
             game_view: game_page::State::default(),
             path: match &start.game {
                 Some((appid, Some(tab))) if tab == "path" || tab == "guide" => {
@@ -335,14 +327,14 @@ impl App {
                 .then(|| spawn_pin_overlay(&["for", &std::process::id().to_string()]))
                 .flatten(),
             sample_unlock: start.page.as_deref() == Some("unlock"),
-            force_grid: start.page.as_deref() == Some("grid"),
-            force_terminal: start.page.as_deref() == Some("terminal")
-                || std::env::var_os("STEAM_OPTIMIZER_LOOK").is_some_and(|look| look == "terminal"),
             launch: None,
-            focus_top_search: false,
+            launched: None,
             reload_info: false,
-            running: None,
-            game_tab: (start.game.as_ref().map_or(0, |(appid, _)| *appid), tab),
+            details: start
+                .game
+                .as_ref()
+                .filter(|(_, tab)| matches!(tab.as_deref(), Some("details" | "changes" | "monitor")))
+                .map(|(appid, _)| *appid),
             shot: start.screenshot.map(|path| Shot {
                 path,
                 opened: Instant::now(),
@@ -406,15 +398,14 @@ impl App {
         app
     }
 
-    fn info(&self, appid: u32) -> &GameInfo {
-        self.info.get(&appid).unwrap_or(&self.no_info)
+    /// A game's own colour, taken from its artwork.
+    fn accent(&self, appid: u32) -> Option<egui::Color32> {
+        let [r, g, b] = self.info(appid).tint?.bright;
+        Some(egui::Color32::from_rgb(r, g, b))
     }
 
-    /// The game's own dark colour, for backgrounds.
-    fn tint(&self, appid: u32) -> egui::Color32 {
-        self.info(appid)
-            .tint
-            .map_or(egui::Color32::from_rgb(0x1B, 0x16, 0x40), |t| theme::rgb(t.dark))
+    fn info(&self, appid: u32) -> &GameInfo {
+        self.info.get(&appid).unwrap_or(&self.no_info)
     }
 
     /// Read play time, achievements and artwork for every game from
@@ -450,7 +441,6 @@ impl App {
                     minutes,
                     last_played: played.max(game.last_played),
                     achievements: achievements::load(&game.steam_root, account.as_deref(), game.appid),
-                    artwork,
                     proposal_waiting: waiting,
                     finding: finding.filter(|finding| !finding.is_empty()),
                     ..GameInfo::default()
@@ -566,19 +556,6 @@ impl App {
         }
     }
 
-    /// Whether the game is running, checked at most every two seconds:
-    /// the answer comes from reading every process's environment.
-    fn is_running(&mut self, appid: u32) -> bool {
-        match self.running {
-            Some((id, at, running)) if id == appid && at.elapsed() < Duration::from_secs(2) => running,
-            _ => {
-                let running = self.library.games.iter().find(|g| g.appid == appid).is_some_and(steam::Game::is_running);
-                self.running = Some((appid, Instant::now(), running));
-                running
-            }
-        }
-    }
-
     /// Ask Steam, or Heroic, to start a game.
     fn play(&mut self, appid: u32) {
         let Some(game) = self.library.games.iter().find(|g| g.appid == appid) else { return };
@@ -593,6 +570,7 @@ impl App {
             .map(|()| Instant::now())
             .map_err(|e| e.to_string());
         self.launch = Some((appid, result));
+        self.launched = Some(Instant::now());
     }
 
     fn open_game(&mut self, appid: u32) {
@@ -600,18 +578,16 @@ impl App {
             self.back_to = self.page;
         }
         self.page = Page::Game(appid);
-        self.home.focus = Some(appid);
     }
 
-    /// Open a game's Optimize, Monitor, Changes or Details tab.
-    fn open_tools(&mut self, appid: u32, tab: game::GameTab) {
+    /// Open a game's Optimize screen.
+    fn open_tools(&mut self, appid: u32) {
         if matches!(self.page, Page::Home | Page::Library) {
             self.back_to = self.page;
         }
         self.tools_from_game = matches!(self.page, Page::Game(_));
         self.page = Page::Tools(appid);
-        self.home.focus = Some(appid);
-        self.game_tab = (appid, tab);
+        self.details = None;
     }
 
     fn scanning(&self) -> bool {
@@ -925,159 +901,6 @@ impl App {
 }
 
 impl App {
-    fn top_bar(&mut self, ui: &mut egui::Ui, fill: egui::Color32) {
-        let focused = home::focused(self).map(|g| g.appid);
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 4.0;
-            ui.label(
-                egui::RichText::new("Steam Optimizer")
-                    .font(theme::title_font(18.0))
-                    .color(theme::TEXT),
-            );
-            ui.add_space(16.0);
-            let on_tools = matches!(self.page, Page::Tools(_));
-            // The white pill behind the chosen page slides between them.
-            let slot = ui.painter().add(egui::Shape::Noop);
-            let chosen_id = egui::Id::unique("nav-chosen");
-            ui.ctx().data_mut(|data| data.remove::<egui::Rect>(chosen_id));
-            if pill(ui, "Home", self.page == Page::Home).on_hover_text("Ctrl+1").clicked() {
-                self.page = Page::Home;
-            }
-            if pill(ui, "Library", self.page == Page::Library).on_hover_text("Ctrl+2").clicked() {
-                self.page = Page::Library;
-            }
-            // Achievements and Monitor belong to a game: they open the
-            // focused one.
-            let tab = self.game_tab.1;
-            let on_monitor = on_tools && tab == game::GameTab::Monitor;
-            if pill(ui, "Achievements", matches!(self.page, Page::Game(_))).clicked() {
-                if let Some(appid) = focused {
-                    self.open_game(appid);
-                }
-            }
-            if pill(ui, "Monitor", on_monitor).clicked() {
-                if let Some(appid) = focused {
-                    self.open_tools(appid, game::GameTab::Monitor);
-                }
-            }
-            if pill(ui, "My PC", self.page == Page::MyPc).on_hover_text("Ctrl+3").clicked() {
-                self.page = Page::MyPc;
-            }
-            if pill(ui, "Settings", self.page == Page::Settings).on_hover_text("Ctrl+4").clicked() {
-                self.page = Page::Settings;
-            }
-            if let Some(chosen) = ui.ctx().data(|data| data.get_temp::<egui::Rect>(chosen_id)) {
-                let ctx = ui.ctx();
-                let left = ctx.animate_value_with_time(chosen_id.with("left"), chosen.left(), 0.20);
-                let right = ctx.animate_value_with_time(chosen_id.with("right"), chosen.right(), 0.20);
-                let rect = egui::Rect::from_x_y_ranges(left..=right, chosen.y_range());
-                ui.painter().set(slot, egui::Shape::rect_filled(rect, egui::CornerRadius::ZERO, theme::TEXT));
-            }
-
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                ui.spacing_mut().item_spacing.x = 8.0;
-                let running = self.ai_busy();
-                let (text, color) = if running {
-                    ("AI WORKING", theme::ACCENT_LIGHT)
-                } else if self.backends.is_empty() {
-                    ("AI OFF", theme::MUTED)
-                } else {
-                    ("AI READY", theme::GREEN)
-                };
-                let soft = theme::mix(fill, egui::Color32::WHITE, 0.78);
-                let status = ui
-                    .label(egui::RichText::new(text).font(theme::mono(12.0)).color(soft))
-                    .on_hover_text(match self.backends.get(self.backend_index) {
-                        Some(backend) => format!("Using {}. Change it in Settings.", backend.label()),
-                        None => "No AI tool was found. See Settings.".to_owned(),
-                    });
-                let dot = egui::pos2(status.rect.left() - 10.0, status.rect.center().y);
-                ui.painter().circle_filled(dot, 4.0, color);
-                ui.add_space(20.0);
-                if self.scanning() {
-                    ui.spinner();
-                }
-
-                // On the library page the grid has its own search box.
-                if !matches!(self.page, Page::Library | Page::Game(_)) {
-                    let id = ui.make_persistent_id("top_search");
-                    let slash = ui.memory(|m| m.focused().is_none())
-                        && ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Slash));
-                    ui.scope(|ui| {
-                        let visuals = ui.visuals_mut();
-                        for state in [
-                            &mut visuals.widgets.inactive,
-                            &mut visuals.widgets.hovered,
-                            &mut visuals.widgets.active,
-                        ] {
-                            state.corner_radius = egui::CornerRadius::ZERO;
-                            state.bg_stroke = egui::Stroke::NONE;
-                        }
-                        visuals.selection.stroke = egui::Stroke::new(1.0, theme::ACCENT);
-                        let response = ui.add(
-                            egui::TextEdit::singleline(&mut self.search)
-                                .id(id)
-                                .hint_text("Search")
-                                .desired_width(190.0)
-                                .margin(egui::Margin::symmetric(16, 12))
-                                .background_color(theme::mix(fill, egui::Color32::WHITE, 0.10)),
-                        );
-                        if slash || std::mem::take(&mut self.focus_top_search) {
-                            response.request_focus();
-                        }
-                        // Typing a name carries on in the library grid.
-                        if response.changed() && !self.search.trim().is_empty() {
-                            self.page = Page::Library;
-                            self.selected = 0;
-                            self.focus_search = true;
-                        }
-                    });
-                }
-            });
-        });
-    }
-
-    fn bottom_bar(&mut self, ui: &mut egui::Ui) {
-        let hints: &[(&str, &str)] = match self.page {
-            Page::Home => &[("Enter", "Play"), ("O", "Optimize"), ("A", "Achievements"), ("/", "Search")],
-            Page::Library => &[("Enter", "Open"), ("/", "Search"), ("F5", "Rescan")],
-            Page::Game(_) => &[
-                ("Enter", "Play"),
-                ("O", "Optimize"),
-                ("P", "Path"),
-                ("↑↓", "Games"),
-                ("/", "Search"),
-                ("Esc", "Back"),
-            ],
-            Page::Tools(_) => &[("←→", "Level"), ("Esc", "Back")],
-            Page::MyPc => &[("F5", "Rescan")],
-            Page::Settings => &[("F5", "Look for AI tools again")],
-        };
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 8.0;
-            for (key, action) in hints {
-                egui::Frame::new()
-                    .fill(theme::RAISED)
-                    .corner_radius(egui::CornerRadius::ZERO)
-                    .inner_margin(egui::Margin::symmetric(8, 3))
-                    .show(ui, |ui| {
-                        ui.label(egui::RichText::new(*key).font(theme::mono(12.0)).color(theme::TEXT));
-                    });
-                ui.label(egui::RichText::new(*action).color(theme::MUTED));
-                ui.add_space(16.0);
-            }
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                let summary = self.hardware_summary();
-                let label = egui::Label::new(
-                    egui::RichText::new(summary).font(theme::mono(12.0)).color(theme::MUTED),
-                )
-                .sense(egui::Sense::click());
-                if ui.add(label).on_hover_text("Open My PC").clicked() {
-                    self.page = Page::MyPc;
-                }
-            });
-        });
-    }
 
     /// "RX 9070 XT · 32 GB".
     fn hardware_summary(&self) -> String {
@@ -1105,26 +928,6 @@ pub(super) fn short_gpu(name: &str) -> String {
     let mut words: Vec<&str> = name.split_whitespace().collect();
     words.retain(|w| !matches!(*w, "AMD" | "Radeon" | "NVIDIA" | "GeForce" | "Intel(R)" | "Graphics"));
     if words.is_empty() { name.to_owned() } else { words.join(" ") }
-}
-
-/// A rounded tab in the top bar.
-fn pill(ui: &mut egui::Ui, text: &str, selected: bool) -> egui::Response {
-    let color = if selected { theme::ON_LIGHT } else { egui::Color32::from_rgb(0xD9, 0xD6, 0xF0) };
-    let font = if selected { theme::semibold(14.5) } else { theme::body(14.5) };
-    let galley = ui.painter().layout_no_wrap(text.to_owned(), font, color);
-    let size = egui::vec2(galley.size().x + 36.0, 40.0);
-    let (rect, response) = ui.allocate_exact_size(size, egui::Sense::click());
-    let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
-    let radius = egui::CornerRadius::ZERO;
-    let hover = ui.ctx().animate_bool_with_time(response.id, response.hovered() || response.has_focus(), 0.12);
-    if selected {
-        // The bar paints the pill itself, so it can slide.
-        ui.ctx().data_mut(|data| data.insert_temp(egui::Id::unique("nav-chosen"), rect));
-    } else if hover > 0.0 {
-        ui.painter().rect_filled(rect, radius, egui::Color32::from_white_alpha((22.0 * hover) as u8));
-    }
-    ui.painter().galley(rect.center() - galley.size() / 2.0, galley, color);
-    response
 }
 
 impl eframe::App for App {
@@ -1155,18 +958,11 @@ impl eframe::App for App {
 
         // Every screen is one page of text. A game's Optimize screen keeps
         // its details (diffs, ticks, undo, sessions, the log) one key away.
-        let details_id = egui::Id::unique("terminal-details");
-        let details = match self.page {
-            Page::Tools(appid) => {
-                self.game_tab != (appid, game::GameTab::Optimize)
-                    || ui.ctx().data(|data| data.get_temp::<u32>(details_id)) == Some(appid)
-            }
-            _ => {
-                ui.ctx().data_mut(|data| data.remove::<u32>(details_id));
-                false
-            }
-        };
-        let view = (self.page, self.game_tab.1);
+        if !matches!(self.page, Page::Tools(appid) if self.details == Some(appid)) {
+            self.details = None;
+        }
+        let details = self.details.is_some();
+        let view = (self.page, details);
         if self.last_page != Some(view) {
             self.last_page = Some(view);
             theme::restart_enter(ui.ctx());
@@ -1184,26 +980,19 @@ impl eframe::App for App {
                     };
                     optimize::prepare(self, &game);
                     if optimize::terminal_page(self, ui, &game) {
-                        ui.ctx().data_mut(|data| data.insert_temp(details_id, appid));
+                        self.details = Some(appid);
                     }
                     optimize::handle_action(self, &game, ui.ctx());
                 }
                 Page::Tools(appid) => {
-                    // Escape leaves the details for the Optimize screen.
-                    let on_optimize = self.game_tab == (appid, game::GameTab::Optimize);
-                    if on_optimize && terminal::keys_free(ui) && terminal::pressed(ui, Key::Escape) {
-                        ui.ctx().data_mut(|data| data.remove::<u32>(details_id));
-                        return;
-                    }
                     let name = self.library.games.iter().find(|g| g.appid == appid).map(|g| term_game::slug(&g.name)).unwrap_or_default();
-                    let leaf = if on_optimize { "details" } else { "sessions" };
-                    let screen = terminal::screen(self, ui, &format!("~/library/{name}/{leaf}"), None);
+                    let screen = terminal::screen(self, ui, &format!("~/library/{name}/details"), None);
                     let mut page = ui.new_child(egui::UiBuilder::new().max_rect(screen.body));
                     game::show(self, &mut page, appid);
-                    screen.hints(ui, &[], "[Esc] back");
-                    if screen.crumb == Some(2) {
-                        ui.ctx().data_mut(|data| data.remove::<u32>(details_id));
-                        self.game_tab = (appid, game::GameTab::Optimize);
+                    // Escape and the game's name both lead back to its Optimize screen.
+                    let back = screen.hints(ui, &[("[Esc]", "back")], "[←/→] preset");
+                    if back.is_some() || screen.crumb == Some(2) || (terminal::keys_free(ui) && terminal::pressed(ui, Key::Escape)) {
+                        self.details = None;
                     } else {
                         terminal::follow(self, screen.crumb, None);
                     }

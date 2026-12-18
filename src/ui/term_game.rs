@@ -5,10 +5,9 @@ use std::collections::BTreeMap;
 
 use eframe::egui::{self, Align2, Key, Pos2, Rect, Sense, Stroke, StrokeKind, Ui};
 
-use super::game::GameTab;
 use super::game_page::{count, long_time, order, percent, rarity_word, Show, Sort};
 use super::path::{self, Status};
-use super::terminal::{self as term, DIM, EDGE, GREEN, ON_GREEN, ORANGE, PAGE, SIZE, TEXT};
+use super::terminal::{self as term, CYAN, DIM, EDGE, GREEN, LABEL, MAGENTA, ON_GREEN, ORANGE, PAGE, RED, SIZE, TEXT, YELLOW};
 use super::{theme, App};
 use crate::agent::Route;
 use crate::net::Job;
@@ -86,6 +85,7 @@ fn achievements(app: &mut App, ui: &mut Ui, game: &Game, list: Option<&Achieveme
         facts.push(if found.works() { "anti-cheat works on linux".to_owned() } else { format!("anti-cheat: {}", found.status.to_lowercase()) });
     }
     let mut screen = term::screen(app, ui, &format!("~/library/{}/achievements", slug(&game.name)), Some(&facts.join(" · ")));
+    screen.accent = app.accent(appid);
     let rest = screen.title(ui, &game.name, "");
 
     let free = term::keys_free(ui);
@@ -116,7 +116,7 @@ fn achievements(app: &mut App, ui: &mut Ui, game: &Game, list: Option<&Achieveme
             _ => {}
         }
         leave(app, appid, play, optimize, back);
-    term::follow(app, screen.crumb, Some(appid));
+        term::follow(app, screen.crumb, Some(appid));
         return;
     };
 
@@ -164,7 +164,8 @@ fn achievements(app: &mut App, ui: &mut Ui, game: &Game, list: Option<&Achieveme
         Show::All => "ALL",
     };
     let head_y = inner.top() + 10.0;
-    term::text(ui, Pos2::new(inner.left(), head_y), Align2::LEFT_CENTER, &format!("{heading} [{}] · {}", rows.len(), sort.label().to_lowercase()), SIZE, DIM);
+    let drawn = term::text(ui, Pos2::new(inner.left(), head_y), Align2::LEFT_CENTER, heading, SIZE, LABEL);
+    term::text(ui, Pos2::new(drawn.right() + 10.0, head_y), Align2::LEFT_CENTER, &format!("[{}] · {}", rows.len(), sort.label().to_lowercase()), SIZE, DIM);
     term::text(ui, Pos2::new(inner.right(), head_y), Align2::RIGHT_CENTER, "time · players", SIZE, DIM);
     if rows.is_empty() {
         let words = match show {
@@ -197,13 +198,19 @@ fn achievements(app: &mut App, ui: &mut Ui, game: &Game, list: Option<&Achieveme
                 term::text(ui, Pos2::new(rect.left(), y), Align2::LEFT_CENTER, ">", SIZE, ON_GREEN);
             }
             let players = item.global_percent.map(percent).unwrap_or_default();
-            term::text(ui, Pos2::new(rect.right(), y), Align2::RIGHT_CENTER, &players, SIZE, main);
+            let rarity = if picked { main } else { item.global_percent.map_or(quiet, rarity_color) };
+            term::text(ui, Pos2::new(rect.right(), y), Align2::RIGHT_CENTER, &players, SIZE, rarity);
             let time = if item.unlocked() {
                 "done".to_owned()
             } else {
                 app.minutes(appid, &item.id).filter(|m| *m > 0).map(path::about).unwrap_or_default()
             };
-            term::text(ui, Pos2::new(rect.right() - 64.0, y), Align2::RIGHT_CENTER, &time, SIZE, if item.unlocked() { quiet } else { main });
+            let tone = match (picked, item.unlocked()) {
+                (true, _) => main,
+                (false, true) => GREEN,
+                (false, false) => TEXT,
+            };
+            term::text(ui, Pos2::new(rect.right() - 64.0, y), Align2::RIGHT_CENTER, &time, SIZE, tone);
             let name = if app.settings.is_pinned(appid, &item.id) { format!("* {}", item.name) } else { item.name.clone() };
             let room = Rect::from_min_max(Pos2::new(rect.left() + 22.0, rect.top()), Pos2::new(rect.right() - 150.0, rect.bottom()));
             term::clipped(ui, room, &name, SIZE, if item.unlocked() && !picked { quiet } else { main });
@@ -222,7 +229,7 @@ fn achievements(app: &mut App, ui: &mut Ui, game: &Game, list: Option<&Achieveme
         let width = inner.width();
         let foot = inner.bottom() - 64.0;
         let mut y = inner.top();
-        term::text(ui, Pos2::new(inner.left(), y + 10.0), Align2::LEFT_CENTER, "SELECTED", SIZE, DIM);
+        term::text(ui, Pos2::new(inner.left(), y + 10.0), Align2::LEFT_CENTER, "SELECTED", SIZE, LABEL);
         y += 34.0;
         y += term::wrapped(ui, Pos2::new(inner.left(), y), width, &item.name, 24.0, ORANGE) + 12.0;
         let description = if !item.description.is_empty() {
@@ -243,19 +250,19 @@ fn achievements(app: &mut App, ui: &mut Ui, game: &Game, list: Option<&Achieveme
         if let Some(at) = item.unlocked_at {
             fact(ui, "unlocked", fmt::when(at), GREEN);
         } else if let Some(minutes) = app.minutes(appid, &item.id).filter(|m| *m > 0) {
-            fact(ui, "time", format!("≈ {}", path::about(minutes)), TEXT);
+            fact(ui, "time", format!("≈ {}", path::about(minutes)), CYAN);
         }
         if let Some(p) = item.global_percent {
-            fact(ui, "players", format!("{} · {}", percent(p), rarity_word(p).to_lowercase()), TEXT);
+            fact(ui, "players", format!("{} · {}", percent(p), rarity_word(p).to_lowercase()), rarity_color(p));
         }
         if let Some((now, target)) = item.progress.filter(|_| !item.unlocked()) {
-            fact(ui, "progress", format!("{} / {}", count(now), count(target)), TEXT);
+            fact(ui, "progress", format!("{} / {}", count(now), count(target)), term::progress_color((now / target.max(1.0)) as f32));
         }
         if app.missable(appid, &item.id) && !item.unlocked() {
             fact(ui, "careful", "can be missed for good".to_owned(), ORANGE);
         }
         if app.settings.is_pinned(appid, &item.id) {
-            fact(ui, "pinned", "shown over the game".to_owned(), TEXT);
+            fact(ui, "pinned", "shown over the game".to_owned(), CYAN);
         }
 
         // Its AI guide, when one is open.
@@ -274,11 +281,11 @@ fn achievements(app: &mut App, ui: &mut Ui, game: &Game, list: Option<&Achieveme
                     write("[C] cancel", DIM);
                     ui.ctx().request_repaint_after(std::time::Duration::from_secs(1));
                 }
-                Status::Failed(message) => write(&message, ORANGE),
+                Status::Failed(message) => write(&message, RED),
                 Status::Idle => {}
             }
             if let Some(guide) = app.saved(appid).guides.get(&item.id).cloned() {
-                write("AI GUIDE", DIM);
+                write("AI GUIDE", MAGENTA);
                 if !guide.warning.is_empty() {
                     write(&guide.warning, ORANGE);
                 }
@@ -292,13 +299,13 @@ fn achievements(app: &mut App, ui: &mut Ui, game: &Game, list: Option<&Achieveme
                 write(reason, ORANGE);
             }
             // What the player's own save shows for it.
-            write("MY SAVE", DIM);
+            write("MY SAVE", LABEL);
             match path::check_status(app, appid, &item.id) {
                 Status::Working(line) => {
                     write(&line, ORANGE);
                     ui.ctx().request_repaint_after(std::time::Duration::from_secs(1));
                 }
-                Status::Failed(message) => write(&message, ORANGE),
+                Status::Failed(message) => write(&message, RED),
                 Status::Idle => {}
             }
             match app.saved(appid).checks.get(&item.id).cloned() {
@@ -337,7 +344,7 @@ fn achievements(app: &mut App, ui: &mut Ui, game: &Game, list: Option<&Achieveme
             let words = match (&app.save_job, &app.save_result) {
                 (Some((id, _)), _) if *id == appid => ("backing up saves…".to_owned(), ORANGE),
                 (_, Some((id, Ok(done)))) if *id == appid => (format!("saves backed up: {} files, {}", done.files, fmt::size(done.bytes)), GREEN),
-                (_, Some((id, Err(error)))) if *id == appid => (format!("saves were not backed up. {error}"), ORANGE),
+                (_, Some((id, Err(error)))) if *id == appid => (format!("saves were not backed up. {error}"), RED),
                 _ => ("back up saves".to_owned(), DIM),
             };
             let drawn = term::text(ui, Pos2::new(x, foot + 22.0), Align2::LEFT_CENTER, "[B]", SIZE, ORANGE);
@@ -407,12 +414,22 @@ fn achievements(app: &mut App, ui: &mut Ui, game: &Game, list: Option<&Achieveme
     term::follow(app, screen.crumb, Some(appid));
 }
 
+/// How rare an achievement is, as a colour: gold for the rarest.
+fn rarity_color(percent: f32) -> egui::Color32 {
+    match percent {
+        p if p < 5.0 => YELLOW,
+        p if p < 20.0 => CYAN,
+        p if p < 50.0 => TEXT,
+        _ => DIM,
+    }
+}
+
 fn leave(app: &mut App, appid: u32, play: bool, optimize: bool, back: bool) {
     if play {
         app.play(appid);
     }
     if optimize {
-        app.open_tools(appid, GameTab::Optimize);
+        app.open_tools(appid);
     } else if back {
         app.path.on = false;
         app.go_back();
@@ -457,7 +474,7 @@ fn route(app: &mut App, ui: &mut Ui, game: &Game, list: &Achievements) {
             true
         }
         Status::Failed(message) => {
-            let height = term::wrapped(ui, body.min + egui::vec2(0.0, 8.0), body.width(), &format!("the path was not created: {message}"), SIZE, ORANGE);
+            let height = term::wrapped(ui, body.min + egui::vec2(0.0, 8.0), body.width(), &format!("the path was not created: {message}"), SIZE, RED);
             term::text(ui, body.min + egui::vec2(0.0, 30.0 + height), Align2::LEFT_CENTER, "[R] tries again.", SIZE, DIM);
             false
         }

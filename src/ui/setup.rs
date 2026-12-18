@@ -611,7 +611,7 @@ pub fn show(app: &mut App, ui: &mut Ui) {
                     2 => ("Choose your Proton", "The AI picks the best one per game. Click one to set your usual."),
                     _ => ("Get the tools", "Optional, apart from the sandbox."),
                 };
-                ui.label(RichText::new(title).font(theme::title_font(48.0)).color(theme::TEXT));
+                ui.label(RichText::new(title).font(theme::title_font(44.0)).color(theme::AMBER));
                 ui.add_space(6.0);
                 ui.label(RichText::new(about).color(theme::MUTED));
                 ui.add_space(20.0);

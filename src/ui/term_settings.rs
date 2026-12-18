@@ -4,7 +4,7 @@
 use eframe::egui::{self, Align2, Color32, Key, Pos2, Rect, Ui};
 
 use super::settings_page::{self as logic, Update};
-use super::terminal::{self as term, DIM, GREEN, ON_GREEN, ORANGE, SIZE, TEXT};
+use super::terminal::{self as term, CYAN, DIM, GREEN, LABEL, ON_GREEN, ORANGE, RED, SIZE};
 use super::{open_folder, App, Page};
 use crate::settings::Place;
 use crate::{agent, paths, settings, shortcut, update};
@@ -22,7 +22,6 @@ enum Kind {
     PinPreview,
     UnlockPreview,
     LiveSteam,
-    HomeLook,
     Update,
     AppMenu,
     DataFolder,
@@ -62,16 +61,6 @@ fn switch(on: bool) -> (String, Color32) {
         ("[x] on".to_owned(), GREEN)
     } else {
         ("[ ] off".to_owned(), DIM)
-    }
-}
-
-fn look(app: &App) -> &'static str {
-    if app.settings.terminal_look {
-        "terminal"
-    } else if app.settings.test_look {
-        "icon grid"
-    } else {
-        "standard"
     }
 }
 
@@ -119,7 +108,7 @@ fn rows(app: &App) -> Vec<Row> {
             "",
             "model",
             "",
-            (format!("< {name} >"), TEXT),
+            (format!("< {name} >"), CYAN),
             Kind::Model,
             "The model the chosen AI runs. To type another model's name, use the standard look.",
             !busy,
@@ -170,7 +159,7 @@ fn rows(app: &App) -> Vec<Row> {
         "",
         "pinned achievements",
         "",
-        (format!("< {} >", app.settings.pin_place.label().to_lowercase()), TEXT),
+        (format!("< {} >", app.settings.pin_place.label().to_lowercase()), CYAN),
         Kind::PinPlace,
         "Where up to 3 pinned achievements are shown over a running game. Pin them from a game's achievement list.",
         true,
@@ -207,17 +196,6 @@ fn rows(app: &App) -> Vec<Row> {
         );
     }
 
-    add(
-        1,
-        "APP",
-        "",
-        "home look",
-        "",
-        (format!("< {} >", look(app)), TEXT),
-        Kind::HomeLook,
-        "How the app looks: standard, icon grid or terminal. The icon grid changes Home only.",
-        true,
-    );
     let (word, usable) = match &app.update {
         Update::Idle | Update::Failed(_) if update::replaced() => ("restart", true),
         Update::Idle => ("check", true),
@@ -313,13 +291,6 @@ fn act(app: &mut App, ctx: &egui::Context, kind: Kind, step: i32) {
             }
         }
         Kind::LiveSteam => logic::set_live_steam(app, !app.settings.live_steam),
-        Kind::HomeLook => {
-            let looks = ["standard", "icon grid", "terminal"];
-            let at = looks.iter().position(|name| *name == look(app)).unwrap_or(0);
-            let next = looks[cycle(looks.len(), at)];
-            app.settings.test_look = next == "icon grid";
-            app.settings.terminal_look = next == "terminal";
-        }
         Kind::Update if press => {
             let next = match &app.update {
                 Update::Idle | Update::Failed(_) if update::replaced() => None,
@@ -392,7 +363,7 @@ pub fn show(app: &mut App, ui: &mut Ui) {
                     y += 22.0;
                 }
                 group = row.group;
-                term::text(ui, Pos2::new(inner.left(), y + 10.0), Align2::LEFT_CENTER, group, SIZE, DIM);
+                term::text(ui, Pos2::new(inner.left(), y + 10.0), Align2::LEFT_CENTER, group, SIZE, LABEL);
                 y += 30.0;
             }
             let rect = Rect::from_min_max(Pos2::new(inner.left(), y), Pos2::new(inner.right(), y + ROW));
@@ -426,7 +397,7 @@ pub fn show(app: &mut App, ui: &mut Ui) {
             };
             let mut top = y + 26.0;
             if let Some(error) = error {
-                top += term::wrapped(ui, Pos2::new(inner.left(), top), inner.width(), &error, SIZE, ORANGE) + 14.0;
+                top += term::wrapped(ui, Pos2::new(inner.left(), top), inner.width(), &error, SIZE, RED) + 14.0;
             }
             term::wrapped(ui, Pos2::new(inner.left(), top), inner.width(), &rows[selected].help, SIZE, DIM);
         }

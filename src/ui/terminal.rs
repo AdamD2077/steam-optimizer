@@ -1,11 +1,11 @@
-//! A second test look for Home: the library as a terminal screen. A list
-//! of games on the left, the selected game's facts on the right, keys
-//! along the bottom, everything in the monospaced font. Switched on in
-//! Settings; the other screens stay as they are.
+//! The app's look: every screen is a terminal screen, in the monospaced
+//! font, with keys along the bottom. This is Home, the library as a list
+//! of games with the selected game's facts beside it, and the parts the
+//! other screens share.
 
 use eframe::egui::{self, Align2, Color32, CursorIcon, Key, Pos2, Rect, Sense, Stroke, StrokeKind, Ui};
 
-use super::{game::GameTab, theme, App, Page};
+use super::{theme, App, Page};
 use crate::{fmt, paths};
 
 pub(super) const PAGE: Color32 = Color32::from_rgb(0x0A, 0x0A, 0x0A);
@@ -16,6 +16,17 @@ pub(super) const DIM: Color32 = Color32::from_rgb(0x7C, 0x91, 0x7F);
 pub(super) const EDGE: Color32 = Color32::from_rgb(0x1F, 0x52, 0x2C);
 pub(super) const TRACK: Color32 = Color32::from_rgb(0x15, 0x30, 0x1B);
 pub(super) const ON_GREEN: Color32 = Color32::from_rgb(0x06, 0x14, 0x09);
+/// Links and measured numbers.
+pub(super) const CYAN: Color32 = Color32::from_rgb(0x7D, 0xE3, 0xF4);
+/// Anything the AI says or does.
+pub(super) const MAGENTA: Color32 = Color32::from_rgb(0xD8, 0x9C, 0xFF);
+/// Errors, and what cannot be undone or may get you banned.
+pub(super) const RED: Color32 = Color32::from_rgb(0xFF, 0x6B, 0x6B);
+/// Gold: rare things and finished ones.
+pub(super) const YELLOW: Color32 = Color32::from_rgb(0xF2, 0xE0, 0x5C);
+pub(super) const BLUE: Color32 = Color32::from_rgb(0x6C, 0xB6, 0xFF);
+/// The headings of boxes and lists.
+pub(super) const LABEL: Color32 = BLUE;
 
 pub(super) const MARGIN: f32 = 36.0;
 const ROW: f32 = 46.0;
@@ -31,6 +42,7 @@ enum Ask {
     Optimize,
     Achievements,
     Search,
+    Covers,
     Settings,
     MyPc,
 }
@@ -52,40 +64,103 @@ fn order(app: &App) -> Vec<usize> {
     list
 }
 
-/// The short note at the end of a game's row.
-fn note(app: &App, appid: u32) -> String {
+/// The short note at the end of a game's row, and its colour.
+fn note(app: &App, appid: u32) -> (String, Color32) {
     let info = app.info(appid);
     if let Some((fps, _)) = info.last_session {
-        return format!("{fps:.0} FPS");
+        return (format!("{fps:.0} FPS"), CYAN);
+    }
+    if info.proposal_waiting {
+        return ("Proposal".to_owned(), ORANGE);
     }
     if app.changes.iter().any(|c| c.appid == appid && c.is_active()) {
-        return "Optimized".to_owned();
+        return ("Optimized".to_owned(), GREEN);
     }
     match &info.achievements {
-        Some(list) if list.unlocked() < list.total() => format!("{} left", list.total() - list.unlocked()),
-        _ => String::new(),
+        Some(list) if list.unlocked() < list.total() => (format!("{} left", list.total() - list.unlocked()), DIM),
+        Some(list) if list.total() > 0 => ("100%".to_owned(), YELLOW),
+        _ => (String::new(), DIM),
     }
+}
+
+/// ProtonDB's medals, each in its own colour.
+pub(super) fn tier_color(tier: &str) -> Color32 {
+    match tier.to_lowercase().as_str() {
+        "platinum" => CYAN,
+        "gold" => YELLOW,
+        "silver" => TEXT,
+        "bronze" => ORANGE,
+        "borked" => RED,
+        "native" => GREEN,
+        _ => DIM,
+    }
+}
+
+/// How far along something is, as a colour: blue, then cyan, then green.
+pub(super) fn progress_color(fraction: f32) -> Color32 {
+    if fraction >= 0.75 {
+        GREEN
+    } else if fraction >= 0.4 {
+        CYAN
+    } else {
+        BLUE
+    }
+}
+
+/// A game that was just started, or why it did not start.
+fn launch_note(app: &App) -> Option<(String, Color32)> {
+    let (appid, result) = app.launch.as_ref()?;
+    let recent = app.launched.is_some_and(|at| at.elapsed().as_secs() < 15);
+    let name = app.library.games.iter().find(|g| g.appid == *appid).map_or("the game", |g| g.name.as_str());
+    match result {
+        Ok(_) if recent => Some((format!("starting {name}…"), GREEN)),
+        Err(error) if recent => {
+            let mut words = format!("{name} did not start: {error}");
+            if words.chars().count() > 70 {
+                words = words.chars().take(69).chain(['…']).collect();
+            }
+            Some((words, RED))
+        }
+        _ => None,
+    }
+}
+
+/// The machine and the AI's state, ending at `right`. A game that was
+/// just started takes the line over for a few seconds.
+fn machine(app: &App, ui: &Ui, right: Pos2) {
+    if let Some((words, color)) = launch_note(app) {
+        text(ui, right, Align2::RIGHT_CENTER, &words, SIZE, color);
+        ui.ctx().request_repaint_after(std::time::Duration::from_secs(1));
+        return;
+    }
+    let (ai, color) = if app.ai_busy() {
+        ("AI working", ORANGE)
+    } else if app.backends.is_empty() {
+        ("AI off", RED)
+    } else {
+        ("AI ready", MAGENTA)
+    };
+    let drawn = text(ui, right, Align2::RIGHT_CENTER, ai, SIZE, color);
+    text(ui, Pos2::new(drawn.left(), right.y), Align2::RIGHT_CENTER, &format!("{} · ", app.hardware_summary()), SIZE, DIM);
+}
+
+/// What is typed into the library's search, and whether it is being
+/// typed right now.
+fn search_id() -> egui::Id {
+    egui::Id::unique("terminal-search")
 }
 
 pub fn show(app: &mut App, ui: &mut Ui) {
     let full = ui.max_rect().shrink(MARGIN);
-    let list = order(app);
-    let count = list.len();
     let mut ask = None;
 
     // The top line: where you are, and the machine.
     let top = full.top() + 10.0;
     let name = text(ui, Pos2::new(full.left(), top), Align2::LEFT_CENTER, "steam-optimizer", SIZE, ORANGE);
-    text(ui, Pos2::new(name.right() + 10.0, top), Align2::LEFT_CENTER, "~/library", SIZE, TEXT);
-    let ai = if app.ai_busy() {
-        "AI working"
-    } else if app.backends.is_empty() {
-        "AI off"
-    } else {
-        "AI ready"
-    };
-    let machine = format!("{} · {ai}", app.hardware_summary());
-    text(ui, Pos2::new(full.right(), top), Align2::RIGHT_CENTER, &machine, SIZE, DIM);
+    let tilde = text(ui, Pos2::new(name.right() + 10.0, top), Align2::LEFT_CENTER, "~", SIZE, CYAN);
+    let slash = text(ui, Pos2::new(tilde.right(), top), Align2::LEFT_CENTER, "/", SIZE, DIM);
+    text(ui, Pos2::new(slash.right(), top), Align2::LEFT_CENTER, "library", SIZE, TEXT);
+    machine(app, ui, Pos2::new(full.right(), top));
 
     // The bottom line: the keys. Each one can be clicked too.
     let bottom = full.bottom() - 10.0;
@@ -95,8 +170,9 @@ pub fn show(app: &mut App, ui: &mut Ui) {
         ("[O]", "optimize", Ask::Optimize),
         ("[A]", "achievements", Ask::Achievements),
         ("[/]", "search", Ask::Search),
-        ("[S]", "settings", Ask::Settings),
+        ("[C]", "covers", Ask::Covers),
         ("[M]", "my pc", Ask::MyPc),
+        ("[S]", "settings", Ask::Settings),
     ] {
         let start = x;
         let drawn = text(ui, Pos2::new(x, bottom), Align2::LEFT_CENTER, key, SIZE, ORANGE);
@@ -110,25 +186,75 @@ pub fn show(app: &mut App, ui: &mut Ui) {
         if response.clicked() {
             ask = Some(action);
         }
-        x = word.right() + 34.0;
+        x = word.right() + 30.0;
     }
     text(ui, Pos2::new(full.right(), bottom), Align2::RIGHT_CENTER, "j/k move", SIZE, DIM);
 
     let body = Rect::from_min_max(Pos2::new(full.left(), top + 30.0), Pos2::new(full.right(), bottom - 30.0));
-    if count == 0 {
+    let total = app.library.games.len();
+    if total == 0 {
         text(ui, body.center(), Align2::CENTER_CENTER, "no games found. install one, then press F5", SIZE, DIM);
         act(app, ask, None);
         return;
     }
 
+    // The search: typed straight into the list's heading.
+    let free = keys_free(ui);
+    let (mut query, mut typing) = ui.ctx().data(|data| data.get_temp::<(String, bool)>(search_id())).unwrap_or_default();
+    let asked = query.clone();
+    if matches!(ask, Some(Ask::Search)) {
+        typing = true;
+    } else if free && typing {
+        ui.input_mut(|i| {
+            i.events.retain(|event| match event {
+                egui::Event::Text(typed) | egui::Event::Paste(typed) => {
+                    query.push_str(typed);
+                    false
+                }
+                egui::Event::Key { key: Key::Backspace, pressed: true, .. } => {
+                    query.pop();
+                    false
+                }
+                egui::Event::Key { key: Key::Escape, pressed: true, .. } => {
+                    query.clear();
+                    typing = false;
+                    false
+                }
+                egui::Event::Key { key: Key::Enter, pressed: true, .. } => {
+                    typing = false;
+                    false
+                }
+                _ => true,
+            });
+        });
+    } else if free && pressed(ui, Key::Slash) {
+        typing = true;
+        // The slash itself is not part of the search.
+        ui.input_mut(|i| i.events.retain(|event| !matches!(event, egui::Event::Text(_))));
+    } else if free && !query.is_empty() && pressed(ui, Key::Escape) {
+        query.clear();
+    }
+    if matches!(ask, Some(Ask::Search)) {
+        ask = None;
+    }
+    ui.ctx().data_mut(|data| data.insert_temp(search_id(), (query.clone(), typing)));
+
+    let wanted = query.trim().to_lowercase();
+    let list: Vec<usize> = order(app).into_iter().filter(|i| wanted.is_empty() || app.library.games[*i].name.to_lowercase().contains(&wanted)).collect();
+    let count = list.len();
+
     // Keys: only while nothing is being typed into.
-    let mut selected = ui.ctx().data(|data| data.get_temp::<usize>(selected_id())).unwrap_or(0).min(count - 1);
+    let mut selected = ui.ctx().data(|data| data.get_temp::<usize>(selected_id())).unwrap_or(0);
+    if query != asked {
+        selected = 0;
+    }
+    selected = selected.min(count.saturating_sub(1));
     let before = selected;
-    if ui.memory(|m| m.focused().is_none()) {
+    if free && count > 0 {
         ui.input_mut(|i| {
             let mut pressed = |key| i.consume_key(egui::Modifiers::NONE, key);
-            let down = i32::from(pressed(Key::ArrowDown) | pressed(Key::J));
-            let up = i32::from(pressed(Key::ArrowUp) | pressed(Key::K));
+            let down = i32::from(pressed(Key::ArrowDown)) | i32::from(!typing && pressed(Key::J));
+            let up = i32::from(pressed(Key::ArrowUp)) | i32::from(!typing && pressed(Key::K));
             selected = (selected as i32 + down - up).clamp(0, count as i32 - 1) as usize;
             if pressed(Key::Home) {
                 selected = 0;
@@ -136,11 +262,14 @@ pub fn show(app: &mut App, ui: &mut Ui) {
             if pressed(Key::End) {
                 selected = count - 1;
             }
+            if typing {
+                return;
+            }
             for (key, action) in [
                 (Key::Enter, Ask::Play),
                 (Key::O, Ask::Optimize),
                 (Key::A, Ask::Achievements),
-                (Key::Slash, Ask::Search),
+                (Key::C, Ask::Covers),
                 (Key::S, Ask::Settings),
                 (Key::M, Ask::MyPc),
             ] {
@@ -158,8 +287,29 @@ pub fn show(app: &mut App, ui: &mut Ui) {
         ui.painter().rect_stroke(panel, 0.0, Stroke::new(1.0, EDGE), StrokeKind::Inside);
     }
 
-    // Left: the list.
-    text(ui, left.min + egui::vec2(22.0, 34.0), Align2::LEFT_CENTER, &format!("GAMES [{count}]"), SIZE, DIM);
+    // Left: the list, with the search in its heading.
+    let head = left.min + egui::vec2(22.0, 34.0);
+    let shown = if wanted.is_empty() { format!("[{count}]") } else { format!("[{count}/{total}]") };
+    let games = text(ui, head, Align2::LEFT_CENTER, "GAMES", SIZE, LABEL);
+    let mut x = text(ui, Pos2::new(games.right() + 10.0, head.y), Align2::LEFT_CENTER, &shown, SIZE, DIM).right() + 20.0;
+    if typing || !query.is_empty() {
+        x = text(ui, Pos2::new(x, head.y), Align2::LEFT_CENTER, "/", SIZE, ORANGE).right();
+        x = text(ui, Pos2::new(x, head.y), Align2::LEFT_CENTER, &query, SIZE, TEXT).right();
+        if typing {
+            // The cursor blinks while the search is being typed.
+            if ui.input(|i| i.time) % 1.0 < 0.55 {
+                ui.painter().rect_filled(Rect::from_min_size(Pos2::new(x + 1.0, head.y - 10.0), egui::vec2(9.0, 20.0)), 0.0, GREEN);
+            }
+            ui.ctx().request_repaint_after(std::time::Duration::from_millis(250));
+            text(ui, Pos2::new(left.right() - 22.0, head.y), Align2::RIGHT_CENTER, "[Esc] clear", SIZE, DIM);
+        }
+    }
+    if count == 0 {
+        text(ui, left.center(), Align2::CENTER_CENTER, "no game matches", SIZE, DIM);
+        ui.ctx().data_mut(|data| data.insert_temp(selected_id(), 0_usize));
+        act(app, ask, None);
+        return;
+    }
     let rows = Rect::from_min_max(left.min + egui::vec2(10.0, 60.0), left.max - egui::vec2(10.0, 10.0));
     let mut list_ui = ui.new_child(egui::UiBuilder::new().max_rect(rows));
     // The green bar glides to the chosen row instead of jumping.
@@ -191,7 +341,8 @@ pub fn show(app: &mut App, ui: &mut Ui) {
             if !picked && response.hovered() {
                 ui.painter().rect_filled(rect, 0.0, TRACK);
             }
-            let (number, name, dim) = if picked { (ON_GREEN, ON_GREEN, ON_GREEN) } else { (DIM, TEXT, DIM) };
+            let (words, tone) = note(app, game.appid);
+            let (number, name, tone) = if picked { (ON_GREEN, ON_GREEN, ON_GREEN) } else { (DIM, TEXT, tone) };
             let y = rect.center().y;
             let mut x = rect.left() + 12.0;
             if picked {
@@ -200,7 +351,7 @@ pub fn show(app: &mut App, ui: &mut Ui) {
                 x += 14.0;
             }
             let drawn = text(ui, Pos2::new(x, y), Align2::LEFT_CENTER, &format!("{:02}", position + 1), SIZE, number);
-            let end = text(ui, Pos2::new(rect.right() - 12.0, y), Align2::RIGHT_CENTER, &note(app, game.appid), SIZE, dim);
+            let end = text(ui, Pos2::new(rect.right() - 12.0, y), Align2::RIGHT_CENTER, &words, SIZE, tone);
             // The name takes what is left between the number and the note.
             let room = Rect::from_min_max(Pos2::new(drawn.right() + 14.0, rect.top()), Pos2::new(end.left() - 14.0, rect.bottom()));
             ui.painter().with_clip_rect(room.intersect(ui.clip_rect())).text(
@@ -239,6 +390,11 @@ pub fn show(app: &mut App, ui: &mut Ui) {
         _ => 26.0,
     };
     ui.painter().with_clip_rect(inner).text(inner.min + egui::vec2(0.0, 6.0), Align2::LEFT_TOP, &game.name, theme::mono(size), ORANGE);
+    // The game's own colour, from its artwork, as a tag beside its name.
+    if let Some(color) = app.accent(game.appid) {
+        let tag = Rect::from_min_size(Pos2::new(inner.left() - 16.0, inner.top() + 10.0), egui::vec2(5.0, size * 0.9));
+        ui.painter().rect_filled(tag, 0.0, color);
+    }
     let optimized = app.changes.iter().any(|c| c.appid == game.appid && c.is_active());
     let status = if info.proposal_waiting {
         ("proposal ready", ORANGE)
@@ -247,24 +403,30 @@ pub fn show(app: &mut App, ui: &mut Ui) {
     } else {
         ("not optimized", DIM)
     };
+    let tier = if game.is_native() { "native".to_owned() } else { info.tier.clone().flatten().unwrap_or_else(|| "unknown".to_owned()) };
+    let none = |empty: bool, color: Color32| if empty { DIM } else { color };
     let facts: [(&str, String, Color32); 6] = [
-        ("last_played", if info.last_played == 0 { "never".to_owned() } else { fmt::ago(info.last_played, paths::now()) }, TEXT),
-        ("playtime", if info.minutes == 0 { "none".to_owned() } else { format!("{} h", (info.minutes as f64 / 60.0).round()) }, TEXT),
-        ("last_session", info.last_session.map_or("none".to_owned(), |(fps, _)| format!("{fps:.0} FPS")), TEXT),
+        (
+            "last_played",
+            if info.last_played == 0 { "never".to_owned() } else { fmt::ago(info.last_played, paths::now()) },
+            none(info.last_played == 0, TEXT),
+        ),
+        (
+            "playtime",
+            if info.minutes == 0 { "none".to_owned() } else { format!("{} h", (info.minutes as f64 / 60.0).round()) },
+            none(info.minutes == 0, TEXT),
+        ),
+        (
+            "last_session",
+            info.last_session.map_or("none".to_owned(), |(fps, _)| format!("{fps:.0} FPS")),
+            none(info.last_session.is_none(), CYAN),
+        ),
         (
             "achievements",
             info.achievements.as_ref().map_or("none".to_owned(), |list| format!("{} / {}", list.unlocked(), list.total())),
-            TEXT,
+            info.achievements.as_ref().map_or(DIM, |list| progress_color(list.fraction())),
         ),
-        (
-            "protondb",
-            if game.is_native() {
-                "native".to_owned()
-            } else {
-                info.tier.clone().flatten().unwrap_or_else(|| "unknown".to_owned())
-            },
-            TEXT,
-        ),
+        ("protondb", tier.clone(), tier_color(&tier)),
         ("status", status.0.to_owned(), status.1),
     ];
     let mut y = inner.top() + size + 44.0;
@@ -288,7 +450,7 @@ pub fn show(app: &mut App, ui: &mut Ui) {
     closest.truncate(8);
     if !closest.is_empty() {
         y += 28.0;
-        text(ui, Pos2::new(inner.left(), y), Align2::LEFT_CENTER, "CLOSEST TO 100%", SIZE, DIM);
+        text(ui, Pos2::new(inner.left(), y), Align2::LEFT_CENTER, "CLOSEST TO 100%", SIZE, LABEL);
         y += 50.0;
         let fill = theme::fill_in(ui);
         let names = (inner.width() * 0.40).min(330.0);
@@ -302,7 +464,7 @@ pub fn show(app: &mut App, ui: &mut Ui) {
             let bar = Rect::from_min_max(Pos2::new(inner.left() + names, y - 7.0), Pos2::new(end.left().min(inner.right() - 96.0) - 18.0, y + 7.0));
             ui.painter().rect_filled(bar, 0.0, TRACK);
             let done = Rect::from_min_size(bar.min, egui::vec2(bar.width() * fraction * fill, bar.height()));
-            ui.painter().rect_filled(done, 0.0, GREEN);
+            ui.painter().rect_filled(done, 0.0, progress_color(fraction));
             y += 50.0;
         }
     }
@@ -314,12 +476,10 @@ fn act(app: &mut App, ask: Option<Ask>, appid: Option<u32>) {
     match (ask, appid) {
         (Some(Ask::Settings), _) => app.page = Page::Settings,
         (Some(Ask::MyPc), _) => app.page = Page::MyPc,
-        (Some(Ask::Search), _) => {
-            app.page = Page::Library;
-            app.focus_search = true;
-        }
+        (Some(Ask::Covers), _) => app.page = Page::Library,
+        (Some(Ask::Search), _) => {}
         (Some(Ask::Play), Some(appid)) => app.play(appid),
-        (Some(Ask::Optimize), Some(appid)) => app.open_tools(appid, GameTab::Optimize),
+        (Some(Ask::Optimize), Some(appid)) => app.open_tools(appid),
         (Some(Ask::Achievements), Some(appid)) => app.open_game(appid),
         _ => {}
     }
@@ -332,6 +492,8 @@ pub(super) struct Screen {
     /// The part of the path along the top that was clicked: 0 and 1 are
     /// the library, 2 is the game.
     pub crumb: Option<usize>,
+    /// A game's own colour, shown as a tag beside the title.
+    pub accent: Option<Color32>,
     full: Rect,
     bottom: f32,
 }
@@ -367,32 +529,23 @@ pub(super) fn screen(app: &App, ui: &Ui, path: &str, right: Option<&str>) -> Scr
         if index + 1 == parts.len() {
             x = text(ui, Pos2::new(x, top), Align2::LEFT_CENTER, part, SIZE, TEXT).right();
         } else {
-            let (end, clicked) = link(ui, x, part, index + 1, TEXT);
+            let (end, clicked) = link(ui, x, part, index + 1, CYAN);
             x = end;
             if clicked {
                 crumb = Some(index);
             }
         }
     }
-    let machine;
-    let right = match right {
-        Some(right) => right,
-        None => {
-            let ai = if app.ai_busy() {
-                "AI working"
-            } else if app.backends.is_empty() {
-                "AI off"
-            } else {
-                "AI ready"
-            };
-            machine = format!("{} · {ai}", app.hardware_summary());
-            &machine
+    match right {
+        Some(_) if launch_note(app).is_some() => machine(app, ui, Pos2::new(full.right(), top)),
+        Some(right) => {
+            text(ui, Pos2::new(full.right(), top), Align2::RIGHT_CENTER, right, SIZE, DIM);
         }
-    };
-    text(ui, Pos2::new(full.right(), top), Align2::RIGHT_CENTER, right, SIZE, DIM);
+        None => machine(app, ui, Pos2::new(full.right(), top)),
+    }
     let bottom = full.bottom() - 22.0;
     let body = Rect::from_min_max(Pos2::new(full.left(), top + 30.0), Pos2::new(full.right(), bottom - 38.0));
-    Screen { body, full, bottom, crumb }
+    Screen { body, full, bottom, crumb, accent: None }
 }
 
 /// Go where a clicked part of the path leads: the library, or the game's
@@ -406,7 +559,7 @@ pub(super) fn follow(app: &mut App, crumb: Option<usize>, appid: Option<u32>) ->
         }
         (Some(2), Some(appid)) => {
             app.path.on = false;
-            app.open_tools(appid, GameTab::Optimize);
+            app.open_tools(appid);
             true
         }
         _ => false,
@@ -426,6 +579,9 @@ impl Screen {
         };
         let drawn = text(ui, Pos2::new(self.body.left(), y), Align2::LEFT_CENTER, title, size, ORANGE);
         let note = text(ui, Pos2::new(drawn.right() + 24.0, y + 8.0), Align2::LEFT_CENTER, note, SIZE, DIM);
+        if let Some(color) = self.accent {
+            ui.painter().rect_filled(Rect::from_min_size(Pos2::new(self.body.left() - 16.0, y - 17.0), egui::vec2(5.0, 34.0)), 0.0, color);
+        }
         self.body.min.y += 66.0;
         Rect::from_min_max(Pos2::new(note.right(), y - 20.0), Pos2::new(self.body.right(), y + 28.0))
     }
@@ -529,6 +685,13 @@ pub(super) fn bar(ui: &Ui, rect: Rect, fraction: f32, on_green: bool) {
     ui.painter().rect_filled(rect, 0.0, track);
     let done = Rect::from_min_size(rect.min, egui::vec2(rect.width() * fraction.clamp(0.0, 1.0), rect.height()));
     ui.painter().rect_filled(done, 0.0, fill);
+}
+
+/// A bar filled to `fraction` in a colour of its own.
+pub(super) fn bar_in(ui: &Ui, rect: Rect, fraction: f32, color: Color32) {
+    ui.painter().rect_filled(rect, 0.0, TRACK);
+    let done = Rect::from_min_size(rect.min, egui::vec2(rect.width() * fraction.clamp(0.0, 1.0), rect.height()));
+    ui.painter().rect_filled(done, 0.0, color);
 }
 
 /// Keys belong to the screen only while nothing is being typed into.

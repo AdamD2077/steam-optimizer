@@ -262,28 +262,26 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
         .fixed_pos(bar.min)
         .show(ctx, |ui| {
             let painter = ui.painter();
-            let round = CornerRadius::same((HEIGHT / 2.0) as u8);
-            // A soft glow, then the bar.
+            let round = CornerRadius::ZERO;
+            // A soft glow, then the box.
             painter.rect_filled(bar.expand(6.0), CornerRadius::ZERO, fade(theme::ACCENT).gamma_multiply(0.10));
-            painter.rect_filled(bar, round, fade(theme::RAISED));
+            painter.rect_filled(bar, round, fade(theme::BACKGROUND));
             painter.rect_stroke(bar, round, Stroke::new(1.5, fade(theme::ACCENT)), StrokeKind::Inside);
 
-            // The badge: the achievement's picture in a ring.
+            // The badge: the achievement's picture in a frame.
             let badge = Pos2::new(bar.left() + HEIGHT / 2.0, bar.center().y);
             let radius = (HEIGHT / 2.0 - 9.0) * (0.6 + 0.4 * there);
-            painter.circle_filled(badge, radius + 3.0, fade(theme::ACCENT));
             let picture = Rect::from_center_size(badge, egui::vec2(radius * 2.0, radius * 2.0));
             match &icon {
                 Some(path) => {
                     egui::Image::from_uri(format!("file://{}", path.display()))
-                        .corner_radius(CornerRadius::same(radius as u8))
                         .tint(Color32::WHITE.gamma_multiply(there))
                         .show_loading_spinner(false)
                         .paint_at(ui, picture);
                 }
                 None => {
-                    painter.circle_filled(badge, radius, fade(theme::ON_ACCENT));
-                    painter.text(badge, Align2::CENTER_CENTER, "★", theme::title_font(24.0), fade(theme::ACCENT_LIGHT));
+                    painter.rect_filled(picture, round, fade(theme::RAISED));
+                    painter.text(badge, Align2::CENTER_CENTER, "*", theme::title_font(28.0), fade(theme::AMBER));
                 }
             }
 
@@ -299,7 +297,7 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
                     Align2::LEFT_TOP,
                     "ACHIEVEMENT UNLOCKED",
                     theme::mono(12.0),
-                    ink(theme::ACCENT_LIGHT),
+                    ink(theme::AMBER),
                 );
                 let line = |text: &str, font, color| {
                     let mut job = egui::text::LayoutJob::simple_singleline(text.to_owned(), font, color);

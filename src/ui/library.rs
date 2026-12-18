@@ -138,7 +138,7 @@ pub fn show(app: &mut App, ui: &mut Ui) {
             let total: u64 = app.library.games.iter().map(|g| g.size_bytes).sum();
             let count = format!("{} GAMES · {}", app.library.games.len(), fmt::size(total).to_uppercase());
             ui.label(egui::RichText::new(count).font(theme::mono(12.0)).color(theme::MUTED));
-            ui.label(egui::RichText::new("Library").font(theme::title_font(40.0)).color(theme::TEXT));
+            ui.label(egui::RichText::new("Library").font(theme::title_font(38.0)).color(theme::AMBER));
         });
         ui.with_layout(egui::Layout::right_to_left(Align::Max), |ui| {
             ui.spacing_mut().item_spacing.x = 12.0;
@@ -333,7 +333,7 @@ fn card(ui: &mut Ui, game: &Game, selected: bool, width: f32, meta: &str, fracti
     // The cover grows a little under the pointer or the selection.
     let lift = ui.ctx().animate_bool_with_time(response.id, active || response.hovered(), 0.12);
     let cover_rect = Rect::from_min_size(rect.min, egui::vec2(width, width * 1.5)).expand(3.0 * lift);
-    paint_cover(ui, game, cover_rect, 10);
+    paint_cover(ui, game, cover_rect);
     if !active && !response.hovered() {
         // Rest state sits back so the selected cover stands out.
         ui.painter().rect_filled(cover_rect, CornerRadius::ZERO, egui::Color32::from_black_alpha(36));
@@ -377,8 +377,9 @@ fn card(ui: &mut Ui, game: &Game, selected: bool, width: f32, meta: &str, fracti
 }
 
 /// Paint a game's cover into `rect`, or a placeholder if it has none.
-pub fn paint_cover(ui: &Ui, game: &Game, rect: Rect, radius: u8) {
-    let radius = CornerRadius::same(radius);
+pub fn paint_cover(ui: &Ui, game: &Game, rect: Rect) {
+    // Square corners, like everything else on a terminal screen.
+    let radius = CornerRadius::ZERO;
     let background = ui.visuals().extreme_bg_color;
     ui.painter().rect_filled(rect, radius, background);
 

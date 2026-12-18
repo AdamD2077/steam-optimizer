@@ -6,7 +6,6 @@ use std::path::PathBuf;
 
 use eframe::egui::{self, RichText, Ui};
 
-use super::game::GameTab;
 use super::optimize::{self, ClosePurpose};
 use super::{open_folder, theme, App};
 use crate::agent::Task;
@@ -236,8 +235,8 @@ impl App {
                 if let Some(info) = self.info.get_mut(&game.appid) {
                     info.new_session = false;
                 }
-                // The run and its proposal are shown on the Optimize tab.
-                self.game_tab = (game.appid, GameTab::Optimize);
+                // The run and its proposal are shown on the Optimize screen.
+                self.details = None;
             }
         }
     }

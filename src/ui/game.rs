@@ -1,35 +1,16 @@
-//! The shell of a game's Optimize page: back link, page width, keys, and
+//! The details behind a game's Optimize screen: page width, keys, and
 //! where the game lives. The page itself is `optimize::page`.
 
-use eframe::egui::{self, Key, Modifiers, RichText, Ui};
+use eframe::egui::{self, Key, Modifiers, Ui};
 
 use super::{key_value_grid, open_folder, optimize, row, theme, App};
 use crate::fmt;
 use crate::steam::Game;
 
-/// The part of the page a link asked for.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum GameTab {
-    Optimize,
-    Monitor,
-}
-
-impl GameTab {
-    /// Used by `--screenshot` to open the page by name.
-    pub fn from_name(name: &str) -> Option<Self> {
-        match name {
-            "optimize" | "changes" | "details" => Some(GameTab::Optimize),
-            "monitor" => Some(GameTab::Monitor),
-            _ => None,
-        }
-    }
-}
-
 /// The design's page width.
 const MAX_WIDTH: f32 = 1180.0;
 
 pub fn show(app: &mut App, ui: &mut Ui, appid: u32) {
-    let escape = ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape));
     // Cloned so the page below can borrow the app mutably.
     let Some(game) = app.library.games.iter().find(|g| g.appid == appid).cloned() else {
         // The library was reloaded and the game is gone.
@@ -37,10 +18,6 @@ pub fn show(app: &mut App, ui: &mut Ui, appid: u32) {
         return;
     };
     let game = &game;
-    if escape {
-        app.go_back();
-        return;
-    }
     optimize::prepare(app, game);
     if ui.memory(|m| m.focused().is_none()) {
         let step = ui.input_mut(|i| {
@@ -52,7 +29,6 @@ pub fn show(app: &mut App, ui: &mut Ui, appid: u32) {
         }
     }
 
-    let mut back = false;
     egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
         let width = (ui.available_width() - 96.0).clamp(320.0, MAX_WIDTH);
         let side = ((ui.available_width() - width) / 2.0).max(0.0);
@@ -60,21 +36,12 @@ pub fn show(app: &mut App, ui: &mut Ui, appid: u32) {
             ui.add_space(side);
             ui.vertical(|ui| {
                 ui.set_width(width);
-                ui.add_space(12.0);
-                let link = egui::Button::new(RichText::new("⬅  Back").color(theme::MUTED))
-                    .frame(false)
-                    .min_size(egui::vec2(0.0, 36.0));
-                back = ui.add(link).on_hover_text("Escape").clicked();
-                ui.add_space(4.0);
+                ui.add_space(8.0);
                 optimize::page(app, ui, game);
                 ui.add_space(32.0);
             });
         });
     });
-    if back {
-        app.go_back();
-        return;
-    }
     optimize::handle_action(app, game, ui.ctx());
 }
 

@@ -133,11 +133,6 @@ pub fn apply(ctx: &egui::Context) {
     });
 }
 
-/// `color` as an egui colour.
-pub fn rgb(color: [u8; 3]) -> Color32 {
-    Color32::from_rgb(color[0], color[1], color[2])
-}
-
 /// Blend `a` towards `b`; `t` is 0..=1.
 pub fn mix(a: Color32, b: Color32, t: f32) -> Color32 {
     let lerp = |x: u8, y: u8| (f32::from(x) + (f32::from(y) - f32::from(x)) * t).round() as u8;
@@ -343,97 +338,6 @@ pub fn heading(ui: &mut Ui, text: &str) {
     ui.add_space(8.0);
 }
 
-/// A thin line across the space on offer.
-pub fn hairline(ui: &mut Ui) {
-    let (rect, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 1.0), egui::Sense::hover());
-    ui.painter().hline(rect.x_range(), rect.center().y, Stroke::new(1.0, LINE));
-}
-
-/// A card holding a list of rows, one thing per row.
-pub fn list<R>(ui: &mut Ui, add_contents: impl FnOnce(&mut Ui, &mut Rows) -> R) -> R {
-    let shown = Frame::new()
-        .fill(CARD)
-        .stroke(Stroke::new(1.0, CARD_EDGE))
-        .corner_radius(CornerRadius::ZERO)
-        .inner_margin(Margin::symmetric(20, 4))
-        .shadow(lift())
-        .show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            ui.spacing_mut().item_spacing.y = 0.0;
-            add_contents(ui, &mut Rows(0))
-        });
-    top_light(ui, shown.response.rect);
-    shown.inner
-}
-
-/// The rows of a `list`: a name and a short note on the left, the control
-/// on the right, a thin line between one row and the next.
-pub struct Rows(usize);
-
-impl Rows {
-    /// Start the next row: the line above it and its top padding.
-    pub fn begin(&mut self, ui: &mut Ui) {
-        if self.0 > 0 {
-            hairline(ui);
-        }
-        self.0 += 1;
-        ui.add_space(13.0);
-    }
-
-    pub fn end(&mut self, ui: &mut Ui) {
-        ui.add_space(13.0);
-    }
-
-    pub fn add<R>(&mut self, ui: &mut Ui, name: &str, note: &str, control: impl FnOnce(&mut Ui) -> R) -> R {
-        self.begin(ui);
-        let inner = ui
-            .horizontal(|ui| {
-                ui.set_min_height(36.0);
-                row_text(ui, name, note, TEXT);
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), control).inner
-            })
-            .inner;
-        self.end(ui);
-        inner
-    }
-}
-
-/// The left side of a row: its name, and a short muted note under it.
-pub fn row_text(ui: &mut Ui, name: &str, note: &str, color: Color32) {
-    if note.is_empty() {
-        // Alone, the name sits in the middle of the row.
-        ui.label(RichText::new(name).font(semibold(15.0)).color(color));
-        return;
-    }
-    ui.vertical(|ui| {
-        ui.spacing_mut().item_spacing.y = 3.0;
-        ui.label(RichText::new(name).font(semibold(15.0)).color(color));
-        if !note.is_empty() {
-            ui.label(RichText::new(note).font(body(13.0)).color(MUTED));
-        }
-    });
-}
-
-/// An on/off switch on its own; `name` is what a screen reader calls it.
-pub fn switch(ui: &mut Ui, on: &mut bool, name: &str) -> egui::Response {
-    let (rect, mut response) = ui.allocate_exact_size(egui::vec2(40.0, 30.0), egui::Sense::click());
-    if response.clicked() {
-        *on = !*on;
-        response.mark_changed();
-    }
-    let enabled = ui.is_enabled();
-    response.widget_info(|| egui::WidgetInfo::selected(egui::Role::CheckBox, enabled, *on, name));
-    let t = ui.ctx().animate_bool(response.id, *on);
-    let track = egui::Rect::from_center_size(rect.center(), egui::vec2(40.0, 22.0));
-    let painter = ui.painter();
-    painter.rect_filled(track, CornerRadius::ZERO, mix(LINE_STRONG, ACCENT, t));
-    if response.has_focus() || response.hovered() {
-        painter.rect_stroke(track, CornerRadius::ZERO, Stroke::new(1.0, ACCENT_LIGHT), egui::StrokeKind::Outside);
-    }
-    let knob = egui::pos2(track.left() + 11.0 + 18.0 * t, track.center().y);
-    painter.circle_filled(knob, 8.0, mix(MUTED, ON_ACCENT, t));
-    response.on_hover_cursor(egui::CursorIcon::PointingHand)
-}
 
 /// A small dot and a word: a quiet status, such as "Connected".
 pub fn status(ui: &mut Ui, text: &str, color: Color32) {

@@ -22,7 +22,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use crate::sandbox;
 use crate::steam::GamePaths;
 
-pub use achieve::{is_web_link, Brief, Check, Guide, Route, Stop};
+pub use achieve::{Brief, Check, Guide, Route, Stop};
 #[cfg(test)]
 pub use cli::run as run_cli;
 pub use cli::{tail, Invocation};

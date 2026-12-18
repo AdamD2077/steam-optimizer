@@ -687,11 +687,6 @@ impl App {
         Review::new(proposal, appid, &roots, &self.changes, &steam)
     }
 
-    /// An AI run for this game's settings is in progress.
-    pub(super) fn optimizing(&self, appid: u32) -> bool {
-        self.session.as_ref().is_some_and(|session| session.appid == appid && session.is_running())
-    }
-
     /// Review one stop of the session's plan, with the user's own picks
     /// from the graphics menu on top.
     fn show_level(&mut self, appid: u32, level: usize) {
@@ -1453,7 +1448,7 @@ fn page_header(app: &mut App, ui: &mut Ui, game: &Game, own: Option<&mut Session
         ui.vertical(|ui| {
             ui.spacing_mut().item_spacing.y = 8.0;
             ui.label(RichText::new(caption.join(" · ")).font(theme::mono(12.0)).color(theme::MUTED));
-            ui.add(egui::Label::new(RichText::new(&game.name).font(theme::title_font(40.0)).color(theme::TEXT)).truncate());
+            ui.add(egui::Label::new(RichText::new(&game.name).font(theme::title_font(38.0)).color(theme::AMBER)).truncate());
         });
         let Some(Session { state: State::Review(review), .. }) = own else { return };
         ui.with_layout(Layout::right_to_left(Align::Max), |ui| {
@@ -2582,7 +2577,7 @@ fn graphics_flag(appid: u32) -> egui::Id {
 }
 
 pub(super) fn terminal_page(app: &mut App, ui: &mut Ui, game: &Game) -> bool {
-    use super::terminal::{self as term, DIM, EDGE, GREEN, ON_GREEN, ORANGE, SIZE, TEXT};
+    use super::terminal::{self as term, CYAN, DIM, EDGE, GREEN, LABEL, MAGENTA, ON_GREEN, ORANGE, RED, SIZE, TEXT};
     use egui::{Align2, Key, Pos2};
     let appid = game.appid;
     // The environment variable is for `--screenshot`.
@@ -2613,6 +2608,7 @@ pub(super) fn terminal_page(app: &mut App, ui: &mut Ui, game: &Game) -> bool {
     } else {
         app.info(appid).tier.clone().flatten().map(|tier| format!("protondb {tier}")).unwrap_or_default()
     };
+    screen.accent = app.accent(appid);
     screen.title(ui, &game.name, &note);
 
     // What is in the way, and the question that waits for an answer.
@@ -2669,7 +2665,9 @@ pub(super) fn terminal_page(app: &mut App, ui: &mut Ui, game: &Game) -> bool {
         ];
     }
     for note in &notes {
-        let height = term::wrapped(ui, screen.body.min, screen.body.width(), note, SIZE, ORANGE);
+        // Anti-cheat is the one warning that can cost an account.
+        let color = if note.contains("anti-cheat") { RED } else { ORANGE };
+        let height = term::wrapped(ui, screen.body.min, screen.body.width(), note, SIZE, color);
         screen.body.min.y += height + 8.0;
     }
     if !notes.is_empty() {
@@ -2700,7 +2698,7 @@ pub(super) fn terminal_page(app: &mut App, ui: &mut Ui, game: &Game) -> bool {
     let mut can_enter = false;
     let mut keys: Vec<(&str, String, Do, Key)> = Vec::new();
     let heading = |ui: &Ui, y: &mut f32, words: &str, extra: &str| {
-        let drawn = term::text(ui, Pos2::new(inner.left(), *y + 10.0), Align2::LEFT_CENTER, words, SIZE, DIM);
+        let drawn = term::text(ui, Pos2::new(inner.left(), *y + 10.0), Align2::LEFT_CENTER, words, SIZE, LABEL);
         term::text(ui, Pos2::new(drawn.right() + 14.0, *y + 10.0), Align2::LEFT_CENTER, extra, SIZE, ORANGE);
         *y += 32.0;
     };
@@ -2734,7 +2732,7 @@ pub(super) fn terminal_page(app: &mut App, ui: &mut Ui, game: &Game) -> bool {
                         for (index, line) in log.iter().rev().take(room).rev().enumerate() {
                             let rect = Rect::from_min_size(Pos2::new(inner.left(), y + index as f32 * 24.0), egui::vec2(inner.width(), 22.0));
                             let newest = index + 1 == room.min(log.len());
-                            term::clipped(ui, rect, &line.text, SIZE, if newest { TEXT } else { DIM });
+                            term::clipped(ui, rect, &line.text, SIZE, if newest { MAGENTA } else { DIM });
                         }
                         y += room as f32 * 24.0 + 12.0;
                         term::text(ui, Pos2::new(inner.left(), y), Align2::LEFT_CENTER, "takes a few minutes. you can leave this screen; it keeps going.", SIZE, DIM);
@@ -2744,7 +2742,7 @@ pub(super) fn terminal_page(app: &mut App, ui: &mut Ui, game: &Game) -> bool {
                     }
                     State::Failed(message) => {
                         heading(ui, &mut y, "1 · THE RUN DID NOT FINISH", "");
-                        y += term::wrapped(ui, Pos2::new(inner.left(), y), inner.width(), message, SIZE, ORANGE) + 16.0;
+                        y += term::wrapped(ui, Pos2::new(inner.left(), y), inner.width(), message, SIZE, RED) + 16.0;
                         enter = "try again";
                         can_enter = ready;
                         keys.push(("[X]", "dismiss".to_owned(), Do::Dismiss, Key::X));
@@ -2775,7 +2773,7 @@ pub(super) fn terminal_page(app: &mut App, ui: &mut Ui, game: &Game) -> bool {
                             term::text(ui, Pos2::new(rect.left() + 22.0, middle), Align2::LEFT_CENTER, name, SIZE, main);
                             let figure = fps.get(index).copied().flatten();
                             let words = figure.map_or("—".to_owned(), |fps| format!("{fps} FPS"));
-                            term::text(ui, Pos2::new(rect.right(), middle), Align2::RIGHT_CENTER, &words, SIZE, main);
+                            term::text(ui, Pos2::new(rect.right(), middle), Align2::RIGHT_CENTER, &words, SIZE, if chosen { main } else { CYAN });
                             let bar = Rect::from_min_max(Pos2::new(rect.left() + 200.0, middle - 5.0), Pos2::new(rect.right() - 90.0, middle + 5.0));
                             if bar.width() > 30.0 {
                                 term::bar(ui, bar, figure.map_or(0.0, |fps| fps as f32 / best) * fill, chosen);
@@ -2820,7 +2818,7 @@ pub(super) fn terminal_page(app: &mut App, ui: &mut Ui, game: &Game) -> bool {
     heading(ui, &mut y, "2 · LAUNCH OPTIONS", if in_switches && has_plan { "[Tab] back to presets" } else if has_plan && count > 0 { "[Tab]" } else { "" });
     match &switches {
         Err(error) => {
-            y += term::wrapped(ui, Pos2::new(inner.left(), y), inner.width(), error, SIZE, ORANGE) + 12.0;
+            y += term::wrapped(ui, Pos2::new(inner.left(), y), inner.width(), error, SIZE, RED) + 12.0;
         }
         Ok(list) => {
             let columns = if inner.width() > 620.0 { 3 } else { 2 };
@@ -2887,7 +2885,7 @@ pub(super) fn terminal_page(app: &mut App, ui: &mut Ui, game: &Game) -> bool {
             };
             let (state, color) = match (&item.status, &item.blocked) {
                 (Status::Applied, _) => ("applied".to_owned(), GREEN),
-                (Status::Failed(error), _) => (error.clone(), ORANGE),
+                (Status::Failed(error), _) => (error.clone(), RED),
                 (_, Some(reason)) => (format!("cannot be applied: {reason}"), ORANGE),
                 (Status::Pending, None) if item.ticked => ("will be set".to_owned(), TEXT),
                 (Status::Pending, None) => ("not ticked".to_owned(), DIM),
@@ -2918,7 +2916,8 @@ pub(super) fn terminal_page(app: &mut App, ui: &mut Ui, game: &Game) -> bool {
     let can_analyze = !running && app.scan.is_some() && !app.backends.is_empty();
     match super::monitor::last_session(app) {
         super::monitor::Last::Session { when, length, avg, low, gpu, cpu, vram } => {
-            term::text(ui, Pos2::new(inner.left(), y + 10.0), Align2::LEFT_CENTER, &format!("LAST SESSION · {when} · {length}"), SIZE, DIM);
+            let drawn = term::text(ui, Pos2::new(inner.left(), y + 10.0), Align2::LEFT_CENTER, "LAST SESSION", SIZE, LABEL);
+            term::text(ui, Pos2::new(drawn.right() + 10.0, y + 10.0), Align2::LEFT_CENTER, &format!("· {when} · {length}"), SIZE, DIM);
             y += 44.0;
             let first = term::text(ui, Pos2::new(inner.left(), y), Align2::LEFT_TOP, &format!("{avg:.0}"), 60.0, GREEN);
             term::text(ui, Pos2::new(inner.left(), first.bottom() + 12.0), Align2::LEFT_CENTER, "avg FPS", SIZE, DIM);
@@ -2926,37 +2925,37 @@ pub(super) fn terminal_page(app: &mut App, ui: &mut Ui, game: &Game) -> bool {
             term::text(ui, second, Align2::LEFT_TOP, &format!("{low:.0}"), 60.0, ORANGE);
             term::text(ui, Pos2::new(second.x, first.bottom() + 12.0), Align2::LEFT_CENTER, "1% low", SIZE, DIM);
             y = first.bottom() + 44.0;
-            for (label, load) in [("gpu", gpu), ("cpu", cpu)] {
+            for (label, load, color) in [("gpu", gpu, GREEN), ("cpu", cpu, CYAN)] {
                 let Some(load) = load else { continue };
                 term::text(ui, Pos2::new(inner.left(), y), Align2::LEFT_CENTER, label, SIZE, DIM);
                 term::text(ui, Pos2::new(inner.right(), y), Align2::RIGHT_CENTER, &format!("{load:.0}%"), SIZE, TEXT);
-                term::bar(ui, Rect::from_min_max(Pos2::new(inner.left() + 54.0, y - 6.0), Pos2::new(inner.right() - 58.0, y + 6.0)), load as f32 / 100.0, false);
+                term::bar_in(ui, Rect::from_min_max(Pos2::new(inner.left() + 54.0, y - 6.0), Pos2::new(inner.right() - 58.0, y + 6.0)), load as f32 / 100.0, color);
                 y += 28.0;
             }
             if let Some(vram) = vram {
                 term::text(ui, Pos2::new(inner.left(), y), Align2::LEFT_CENTER, "vram", SIZE, DIM);
-                term::text(ui, Pos2::new(inner.left() + 54.0, y), Align2::LEFT_CENTER, &format!("{vram:.1} GB"), SIZE, TEXT);
+                term::text(ui, Pos2::new(inner.left() + 54.0, y), Align2::LEFT_CENTER, &format!("{vram:.1} GB"), SIZE, CYAN);
                 y += 28.0;
             }
             y += 8.0;
             if let Some(finding) = &finding {
-                term::wrapped(ui, Pos2::new(inner.left(), y), inner.width(), finding, SIZE, ORANGE);
+                term::wrapped(ui, Pos2::new(inner.left(), y), inner.width(), finding, SIZE, MAGENTA);
             }
             if can_analyze {
                 keys.push(("[N]", "analyze this session".to_owned(), Do::Analyze, Key::N));
             }
         }
         other => {
-            term::text(ui, Pos2::new(inner.left(), y + 10.0), Align2::LEFT_CENTER, "LAST SESSION", SIZE, DIM);
+            term::text(ui, Pos2::new(inner.left(), y + 10.0), Align2::LEFT_CENTER, "LAST SESSION", SIZE, LABEL);
             y += 44.0;
             let (words, color) = match other {
                 super::monitor::Last::NoMangoHud => ("MangoHud is missing. Install it in My PC.".to_owned(), ORANGE),
-                super::monitor::Last::Unreadable(error) => (error, ORANGE),
+                super::monitor::Last::Unreadable(error) => (error, RED),
                 _ => ("No session recorded yet. Switch on Record sessions and play for a minute.".to_owned(), DIM),
             };
             y += term::wrapped(ui, Pos2::new(inner.left(), y), inner.width(), &words, SIZE, color) + 16.0;
             if let Some(finding) = &finding {
-                term::wrapped(ui, Pos2::new(inner.left(), y), inner.width(), finding, SIZE, ORANGE);
+                term::wrapped(ui, Pos2::new(inner.left(), y), inner.width(), finding, SIZE, MAGENTA);
             }
         }
     }
@@ -3074,7 +3073,7 @@ pub(super) fn terminal_page(app: &mut App, ui: &mut Ui, game: &Game) -> bool {
 /// The game's graphics menu in the terminal look. Returns true when the
 /// user leaves it.
 fn terminal_graphics(app: &mut App, ui: &mut Ui, game: &Game) -> bool {
-    use super::terminal::{self as term, DIM, ON_GREEN, ORANGE, SIZE, TEXT};
+    use super::terminal::{self as term, DIM, LABEL, ON_GREEN, ORANGE, SIZE, TEXT};
     use egui::{Align2, Key, Pos2};
     const ROW: f32 = 44.0;
     let appid = game.appid;
@@ -3186,7 +3185,7 @@ fn terminal_graphics(app: &mut App, ui: &mut Ui, game: &Game) -> bool {
     let mut picked: Option<(usize, usize)> = None;
     let mut draw = |ui: &mut Ui, pane: Rect, title: String, offset: usize, shown: &[Line], foot: &str| {
         let inner = term::panel(ui, pane);
-        term::text(ui, Pos2::new(inner.left(), inner.top() + 10.0), Align2::LEFT_CENTER, &title, SIZE, DIM);
+        term::text(ui, Pos2::new(inner.left(), inner.top() + 10.0), Align2::LEFT_CENTER, &title, SIZE, LABEL);
         let foot_height = if foot.is_empty() { 0.0 } else { 52.0 };
         if !foot.is_empty() {
             term::wrapped(ui, Pos2::new(inner.left(), inner.bottom() - 44.0), inner.width(), foot, SIZE, DIM);

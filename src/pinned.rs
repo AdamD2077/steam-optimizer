@@ -43,8 +43,8 @@ const PAD: f32 = 4.0;
 /// Distance from the screen's edges.
 const MARGIN: i32 = 24;
 
-const PANEL: [f32; 3] = [17.0, 17.0, 22.0];
-const LINE: [f32; 3] = [51.0, 51.0, 61.0];
+const PANEL: [f32; 3] = [10.0, 10.0, 10.0];
+const LINE: [f32; 3] = [46.0, 94.0, 54.0];
 
 /// What one card says.
 #[derive(Debug, Clone, PartialEq)]
@@ -121,14 +121,15 @@ fn draw(canvas: &mut Canvas, fonts: &Fonts, shown: &[(Card, Option<Picture>)], s
         }
         let top = PAD + index as f32 * (CARD_HEIGHT + GAP);
         let area = [px(PAD), px(top), px(PAD + CARD_WIDTH), px(top + CARD_HEIGHT)];
-        let radius = px(14.0);
+        // Square corners, like the app's own screens.
+        let radius = 0.0;
         canvas.fill(area, PANEL, 0.96 * here, |x, y| overlay::rounded(x, y, area, radius));
         let inner = [area[0] + px(1.0), area[1] + px(1.0), area[2] - px(1.0), area[3] - px(1.0)];
         canvas.fill(area, LINE, here, |x, y| {
             overlay::rounded(x, y, area, radius) - overlay::rounded(x, y, inner, radius - px(1.0))
         });
 
-        // The picture, in a rounded square.
+        // The picture, in a square.
         let side = px(42.0);
         let box_ = [area[0] + px(12.0), area[1] + px(12.0), area[0] + px(12.0) + side, area[1] + px(12.0) + side];
         match picture {
@@ -136,7 +137,7 @@ fn draw(canvas: &mut Canvas, fonts: &Fonts, shown: &[(Card, Option<Picture>)], s
                 for y in box_[1] as usize..(box_[3].ceil() as usize).min(canvas.height) {
                     for x in box_[0] as usize..(box_[2].ceil() as usize).min(canvas.width) {
                         let (fx, fy) = (x as f32 + 0.5, y as f32 + 0.5);
-                        let cover = overlay::rounded(fx, fy, box_, px(9.0));
+                        let cover = overlay::rounded(fx, fy, box_, 0.0);
                         let u = (((fx - box_[0]) / side) * *across as f32) as usize;
                         let v = (((fy - box_[1]) / side) * *across as f32) as usize;
                         let [r, g, b, a] = pixels[v.min(across - 1) * across + u.min(across - 1)];
@@ -144,7 +145,7 @@ fn draw(canvas: &mut Canvas, fonts: &Fonts, shown: &[(Card, Option<Picture>)], s
                     }
                 }
             }
-            None => canvas.fill(box_, overlay::RAISED, here, |x, y| overlay::rounded(x, y, box_, px(9.0))),
+            None => canvas.fill(box_, overlay::RAISED, here, |x, y| overlay::rounded(x, y, box_, 0.0)),
         }
 
         let left = area[0] + px(66.0);
@@ -156,9 +157,9 @@ fn draw(canvas: &mut Canvas, fonts: &Fonts, shown: &[(Card, Option<Picture>)], s
         line(&fonts.regular, &card.detail, 11.5, 45.0, overlay::MUTED);
         if let Some(progress) = card.progress {
             let track = [left, area[1] + px(54.0), right, area[1] + px(57.0)];
-            canvas.fill(track, LINE, here, |x, y| overlay::rounded(x, y, track, px(1.5)));
+            canvas.fill(track, LINE, here, |x, y| overlay::rounded(x, y, track, 0.0));
             let done = [left, track[1], left + (right - left) * progress * here, track[3]];
-            canvas.fill(done, overlay::ACCENT, here, |x, y| overlay::rounded(x, y, done, px(1.5)));
+            canvas.fill(done, overlay::ACCENT, here, |x, y| overlay::rounded(x, y, done, 0.0));
         }
     }
 }

@@ -40,12 +40,13 @@ const CLOSE: f32 = 0.35;
 const LEAVE: f32 = 0.25;
 const END: f32 = ARRIVE + OPEN + STAY + CLOSE + LEAVE;
 
-pub(crate) const RAISED: [f32; 3] = [34.0, 34.0, 43.0];
-pub(crate) const ACCENT: [f32; 3] = [167.0, 139.0, 250.0];
-pub(crate) const ACCENT_LIGHT: [f32; 3] = [196.0, 181.0, 253.0];
-pub(crate) const ON_ACCENT: [f32; 3] = [21.0, 11.0, 51.0];
-pub(crate) const TEXT: [f32; 3] = [244.0, 244.0, 247.0];
-pub(crate) const MUTED: [f32; 3] = [166.0, 166.0, 181.0];
+// The app's terminal colours: near-black, phosphor green and amber.
+pub(crate) const RAISED: [f32; 3] = [22.0, 48.0, 26.0];
+const PAGE: [f32; 3] = [10.0, 10.0, 10.0];
+pub(crate) const ACCENT: [f32; 3] = [124.0, 252.0, 138.0];
+pub(crate) const ACCENT_LIGHT: [f32; 3] = [255.0, 180.0, 84.0];
+pub(crate) const TEXT: [f32; 3] = [215.0, 245.0, 218.0];
+pub(crate) const MUTED: [f32; 3] = [127.0, 168.0, 134.0];
 
 /// Ease out: fast, then settling.
 fn ease(t: f32) -> f32 {
@@ -111,10 +112,6 @@ pub(crate) fn rounded(x: f32, y: f32, area: [f32; 4], radius: f32) -> f32 {
     (0.5 - distance).clamp(0.0, 1.0)
 }
 
-fn circle(x: f32, y: f32, center: (f32, f32), radius: f32) -> f32 {
-    (0.5 - (((x - center.0).powi(2) + (y - center.1).powi(2)).sqrt() - radius)).clamp(0.0, 1.0)
-}
-
 /// The app's fonts, for drawing without the window toolkit.
 pub(crate) struct Fonts {
     pub mono: fontdue::Font,
@@ -128,8 +125,8 @@ impl Fonts {
             |bytes: &[u8]| fontdue::Font::from_bytes(bytes, fontdue::FontSettings::default()).map_err(str::to_owned);
         Ok(Self {
             mono: font(include_bytes!("../assets/fonts/JetBrainsMono-Medium.ttf"))?,
-            semibold: font(include_bytes!("../assets/fonts/Inter-SemiBold.otf"))?,
-            regular: font(include_bytes!("../assets/fonts/Inter-Regular.otf"))?,
+            semibold: font(include_bytes!("../assets/fonts/JetBrainsMono-Medium.ttf"))?,
+            regular: font(include_bytes!("../assets/fonts/JetBrainsMono-Medium.ttf"))?,
         })
     }
 }
@@ -203,26 +200,26 @@ impl Content {
         let grow = |area: [f32; 4], by: f32| [area[0] - by, area[1] - by, area[2] + by, area[3] + by];
 
         let glow = grow(bar, px(6.0));
-        canvas.fill(glow, ACCENT, 0.12 * there, |x, y| rounded(x, y, glow, radius + px(6.0)));
-        canvas.fill(bar, RAISED, there, |x, y| rounded(x, y, bar, radius));
+        canvas.fill(glow, ACCENT, 0.12 * there, |x, y| rounded(x, y, glow, 0.0));
+        canvas.fill(bar, PAGE, there, |x, y| rounded(x, y, bar, 0.0));
         let inner = grow(bar, -px(1.5));
         canvas.fill(bar, ACCENT, there, |x, y| {
-            rounded(x, y, bar, radius) - rounded(x, y, inner, radius - px(1.5))
+            rounded(x, y, bar, 0.0) - rounded(x, y, inner, 0.0)
         });
 
-        // The badge: the achievement's picture in a ring.
+        // The badge: the achievement's picture in a square frame.
         let badge = (bar[0] + radius, (bar[1] + bar[3]) / 2.0);
         let size = px((BAR_HEIGHT / 2.0 - 9.0) * (0.6 + 0.4 * there));
         let ring = size + px(3.0);
         let around = |r: f32| [badge.0 - r - 1.0, badge.1 - r - 1.0, badge.0 + r + 1.0, badge.1 + r + 1.0];
-        canvas.fill(around(ring), ACCENT, there, |x, y| circle(x, y, badge, ring));
+        canvas.fill(around(ring), ACCENT, there, |x, y| rounded(x, y, around(ring), 0.0));
         match &self.icon {
             Some((pixels, side)) => {
                 let area = around(size);
                 for y in area[1].max(0.0) as usize..(area[3].max(0.0) as usize).min(canvas.height) {
                     for x in area[0].max(0.0) as usize..(area[2].max(0.0) as usize).min(canvas.width) {
                         let (fx, fy) = (x as f32 + 0.5, y as f32 + 0.5);
-                        let cover = circle(fx, fy, badge, size);
+                        let cover = rounded(fx, fy, area, 0.0);
                         if cover <= 0.0 {
                             continue;
                         }
@@ -235,7 +232,7 @@ impl Content {
                     }
                 }
             }
-            None => canvas.fill(around(size), ON_ACCENT, there, |x, y| circle(x, y, badge, size)),
+            None => canvas.fill(around(size), RAISED, there, |x, y| rounded(x, y, around(size), 0.0)),
         }
 
         // The words, shown through the part of the bar that is open.
@@ -436,8 +433,7 @@ mod tests {
         assert_eq!(rounded(60.0, 30.0, area, 20.0), 1.0);
         assert_eq!(rounded(5.0, 30.0, area, 20.0), 0.0);
         assert_eq!(rounded(10.5, 10.5, area, 20.0), 0.0, "the corner is cut");
-        assert_eq!(circle(5.0, 5.0, (5.0, 5.0), 3.0), 1.0);
-        assert_eq!(circle(20.0, 5.0, (5.0, 5.0), 3.0), 0.0);
+        assert_eq!(rounded(10.5, 10.5, area, 0.0), 1.0, "a square keeps its corner");
     }
 
     #[test]

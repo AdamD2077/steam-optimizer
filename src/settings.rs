@@ -32,10 +32,6 @@ pub struct Settings {
     /// Steam folders where this app created the marker file that opens
     /// Steam's remote control, so that switching off removes only its own.
     pub live_steam_markers: BTreeSet<std::path::PathBuf>,
-    /// Home shows the test look: a plain grid of game tiles (`ui::grid`).
-    pub test_look: bool,
-    /// Home shows the other test look: a terminal screen (`ui::terminal`).
-    pub terminal_look: bool,
     /// Keep the local model's runs off the web (see `agent::web`).
     pub local_offline: bool,
     /// The first-run setup screen has been finished or skipped.
@@ -63,14 +59,6 @@ pub enum Place {
 }
 
 impl Place {
-    /// The spots as they lie on the screen, row by row; the middle of
-    /// the screen is not one.
-    pub const GRID: [[Option<Place>; 3]; 3] = [
-        [Some(Place::TopLeft), Some(Place::Top), Some(Place::TopRight)],
-        [Some(Place::Left), None, Some(Place::Right)],
-        [Some(Place::BottomLeft), Some(Place::Bottom), Some(Place::BottomRight)],
-    ];
-
     pub fn label(self) -> &'static str {
         match self {
             Place::Off => "Off",
