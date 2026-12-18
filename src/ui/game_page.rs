@@ -358,14 +358,14 @@ fn side_list(app: &mut App, ui: &mut Ui, current: u32) -> Option<Action> {
                 None
             };
             if let Some(fill) = fill {
-                ui.painter().rect_filled(rect, CornerRadius::same(10), fill);
+                ui.painter().rect_filled(rect, CornerRadius::ZERO, fill);
             }
             let thumb = Rect::from_min_size(rect.left_center() + egui::vec2(12.0, -16.0), egui::vec2(32.0, 32.0));
-            ui.painter().rect_filled(thumb, CornerRadius::same(6), app.tint(game.appid));
+            ui.painter().rect_filled(thumb, CornerRadius::ZERO, app.tint(game.appid));
             if let Some(cover) = game.cover.as_ref().filter(|c| c.portrait) {
                 egui::Image::from_uri(format!("file://{}", cover.path.display()))
                     .uv(crop(2.0 / 3.0, 1.0))
-                    .corner_radius(CornerRadius::same(6))
+                    .corner_radius(CornerRadius::ZERO)
                     .show_loading_spinner(false)
                     .paint_at(ui, thumb);
             }
@@ -671,7 +671,7 @@ fn switch(ui: &mut Ui, show: &mut Show) {
         .collect();
     let size = egui::vec2(widths.iter().sum::<f32>() + 8.0, 48.0);
     let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
-    ui.painter().rect_filled(rect, CornerRadius::same(12), theme::PANEL);
+    ui.painter().rect_filled(rect, CornerRadius::ZERO, theme::PANEL);
     let mut left = rect.left() + 4.0;
     for ((value, label), width) in options.into_iter().zip(widths) {
         let part = Rect::from_min_size(Pos2::new(left, rect.top() + 4.0), egui::vec2(width, 40.0));
@@ -681,9 +681,9 @@ fn switch(ui: &mut Ui, show: &mut Show) {
             .interact(part, ui.scope_id().with(("show", label)), Sense::click())
             .on_hover_cursor(CursorIcon::PointingHand);
         if selected {
-            ui.painter().rect_filled(part, CornerRadius::same(9), theme::LINE);
+            ui.painter().rect_filled(part, CornerRadius::ZERO, theme::LINE);
         } else if response.hovered() {
-            ui.painter().rect_filled(part, CornerRadius::same(9), theme::ROW_HOVER);
+            ui.painter().rect_filled(part, CornerRadius::ZERO, theme::ROW_HOVER);
         }
         let (font, color) = if selected {
             (theme::semibold(14.5), theme::TEXT)
@@ -777,7 +777,7 @@ enum Click {
 /// An achievement's picture: Steam's grey version while locked.
 pub(super) fn icon(app: &mut App, ui: &Ui, appid: u32, item: &Achievement, rect: Rect) {
     let unlocked = item.unlocked();
-    ui.painter().rect_filled(rect, CornerRadius::same(8), theme::RAISED);
+    ui.painter().rect_filled(rect, CornerRadius::ZERO, theme::RAISED);
     let file = if unlocked || item.icon_gray.is_empty() { &item.icon } else { &item.icon_gray };
     if file.is_empty() {
         return;
@@ -791,7 +791,7 @@ pub(super) fn icon(app: &mut App, ui: &Ui, appid: u32, item: &Achievement, rect:
                 Color32::from_gray(110)
             };
             egui::Image::from_uri(format!("file://{}", path.display()))
-                .corner_radius(CornerRadius::same(8))
+                .corner_radius(CornerRadius::ZERO)
                 .tint(tint)
                 .show_loading_spinner(false)
                 .paint_at(ui, rect);
@@ -807,7 +807,7 @@ fn chip(ui: &mut Ui, id: egui::Id, label: &str, right: f32, y: f32, fill: Color3
     let button = Rect::from_min_size(Pos2::new(right - size.x, y - 14.0), size);
     let response = ui.interact(button, id, Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
     let fill = if response.hovered() { theme::mix(fill, Color32::WHITE, 0.12) } else { fill };
-    ui.painter().rect_filled(button, CornerRadius::same(6), fill);
+    ui.painter().rect_filled(button, CornerRadius::ZERO, fill);
     ui.painter().galley(button.center() - galley.size() / 2.0, galley, color);
     (button, response)
 }
@@ -824,7 +824,7 @@ fn row(app: &mut App, ui: &mut Ui, appid: u32, item: &Achievement) -> Click {
     let pinned = app.settings.is_pinned(appid, &item.id);
     let unlocked = item.unlocked();
     let missable = !unlocked && app.missable(appid, &item.id);
-    let radius = CornerRadius::same(14);
+    let radius = CornerRadius::ZERO;
     let lit = hover.hovered() || ui.rect_contains_pointer(rect);
     ui.painter().rect_filled(rect, radius, if lit { theme::ROW_HOVER } else { theme::PANEL });
     if pinned {
@@ -933,7 +933,7 @@ fn row(app: &mut App, ui: &mut Ui, appid: u32, item: &Achievement) -> Click {
     if missable {
         // A red edge, so missable ones stand out while scrolling.
         let edge = Rect::from_min_max(rect.left_top() + egui::vec2(0.0, 14.0), rect.left_bottom() + egui::vec2(3.0, -14.0));
-        ui.painter().rect_filled(edge, CornerRadius::same(2), theme::RED);
+        ui.painter().rect_filled(edge, CornerRadius::ZERO, theme::RED);
     }
     let painter = ui.painter();
     painter.galley(Pos2::new(left, top), name, name_color);
@@ -946,11 +946,11 @@ fn row(app: &mut App, ui: &mut Ui, appid: u32, item: &Achievement) -> Click {
     }
     if counted {
         let bar = Rect::from_min_size(Pos2::new(left, rect.top() + 62.0), egui::vec2(width.min(360.0), 4.0));
-        ui.painter().rect_filled(bar, CornerRadius::same(2), theme::LINE_STRONG);
+        ui.painter().rect_filled(bar, CornerRadius::ZERO, theme::LINE_STRONG);
         let fraction = item.fraction();
         if fraction > 0.0 {
             let done = Rect::from_min_size(bar.min, egui::vec2(bar.width() * fraction * theme::fill_in(ui), 4.0));
-            ui.painter().rect_filled(done, CornerRadius::same(2), theme::ACCENT);
+            ui.painter().rect_filled(done, CornerRadius::ZERO, theme::ACCENT);
         }
     }
     clicked

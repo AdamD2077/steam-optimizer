@@ -32,6 +32,7 @@ enum Ask {
     Achievements,
     Search,
     Settings,
+    MyPc,
 }
 
 /// Text at a point; returns the rectangle it took.
@@ -95,6 +96,7 @@ pub fn show(app: &mut App, ui: &mut Ui) {
         ("[A]", "achievements", Ask::Achievements),
         ("[/]", "search", Ask::Search),
         ("[S]", "settings", Ask::Settings),
+        ("[M]", "my pc", Ask::MyPc),
     ] {
         let start = x;
         let drawn = text(ui, Pos2::new(x, bottom), Align2::LEFT_CENTER, key, SIZE, ORANGE);
@@ -140,6 +142,7 @@ pub fn show(app: &mut App, ui: &mut Ui) {
                 (Key::A, Ask::Achievements),
                 (Key::Slash, Ask::Search),
                 (Key::S, Ask::Settings),
+                (Key::M, Ask::MyPc),
             ] {
                 if pressed(key) {
                     ask = Some(action);
@@ -310,6 +313,7 @@ pub fn show(app: &mut App, ui: &mut Ui) {
 fn act(app: &mut App, ask: Option<Ask>, appid: Option<u32>) {
     match (ask, appid) {
         (Some(Ask::Settings), _) => app.page = Page::Settings,
+        (Some(Ask::MyPc), _) => app.page = Page::MyPc,
         (Some(Ask::Search), _) => {
             app.page = Page::Library;
             app.focus_search = true;

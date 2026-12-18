@@ -508,7 +508,7 @@ fn meter(ui: &mut Ui, label: &str, percent: f64, hover: &str) {
         egui::pos2(rect.left() + 38.0, rect.center().y - 3.0),
         egui::pos2(rect.right() - 44.0, rect.center().y + 3.0),
     );
-    let radius = egui::CornerRadius::same(3);
+    let radius = egui::CornerRadius::ZERO;
     painter.rect_filled(track, radius, theme::RAISED);
     let share = (percent / 100.0).clamp(0.0, 1.0) as f32;
     let mut filled = track;

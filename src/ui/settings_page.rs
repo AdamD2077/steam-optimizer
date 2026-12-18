@@ -79,7 +79,7 @@ fn backend_row(ui: &mut Ui, known: &agent::Known, found: bool, picked: bool, usa
     let response = ui.interact(rect, ui.scope_id().with(("backend", known.label)), sense);
     response.widget_info(|| egui::WidgetInfo::selected(egui::Role::RadioButton, usable, picked, known.what));
     if usable && (response.hovered() || response.has_focus()) {
-        let fill = egui::Shape::rect_filled(rect, egui::CornerRadius::same(10), theme::ROW_HOVER);
+        let fill = egui::Shape::rect_filled(rect, egui::CornerRadius::ZERO, theme::ROW_HOVER);
         ui.painter().set(background, fill);
     }
     let response = if usable {
@@ -166,8 +166,8 @@ fn play(app: &mut App, ui: &mut Ui) {
             let (cell, gap) = (egui::vec2(30.0, 18.0), 4.0);
             let size = egui::vec2(cell.x * 3.0 + gap * 4.0, cell.y * 3.0 + gap * 4.0);
             let (screen, _) = ui.allocate_exact_size(size, egui::Sense::hover());
-            ui.painter().rect_filled(screen, egui::CornerRadius::same(7), theme::BACKGROUND);
-            ui.painter().rect_stroke(screen, egui::CornerRadius::same(7), egui::Stroke::new(1.0, theme::LINE_STRONG), egui::StrokeKind::Inside);
+            ui.painter().rect_filled(screen, egui::CornerRadius::ZERO, theme::BACKGROUND);
+            ui.painter().rect_stroke(screen, egui::CornerRadius::ZERO, egui::Stroke::new(1.0, theme::LINE_STRONG), egui::StrokeKind::Inside);
             for (row, places) in Place::GRID.iter().enumerate() {
                 for (column, place) in places.iter().enumerate() {
                     let Some(place) = *place else { continue };
@@ -186,7 +186,7 @@ fn play(app: &mut App, ui: &mut Ui) {
                     } else {
                         theme::RAISED
                     };
-                    ui.painter().rect_filled(rect, egui::CornerRadius::same(4), fill);
+                    ui.painter().rect_filled(rect, egui::CornerRadius::ZERO, fill);
                     if response.clicked() {
                         // A second click on the chosen spot switches it off.
                         app.settings.pin_place = if selected { Place::Off } else { place };

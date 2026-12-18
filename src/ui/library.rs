@@ -152,7 +152,7 @@ pub fn show(app: &mut App, ui: &mut Ui) {
                 for state in
                     [&mut visuals.widgets.inactive, &mut visuals.widgets.hovered, &mut visuals.widgets.active]
                 {
-                    state.corner_radius = CornerRadius::same(22);
+                    state.corner_radius = CornerRadius::ZERO;
                     state.bg_stroke = Stroke::NONE;
                 }
                 visuals.selection.stroke = Stroke::new(1.0, theme::ACCENT);
@@ -336,12 +336,12 @@ fn card(ui: &mut Ui, game: &Game, selected: bool, width: f32, meta: &str, fracti
     paint_cover(ui, game, cover_rect, 10);
     if !active && !response.hovered() {
         // Rest state sits back so the selected cover stands out.
-        ui.painter().rect_filled(cover_rect, CornerRadius::same(10), egui::Color32::from_black_alpha(36));
+        ui.painter().rect_filled(cover_rect, CornerRadius::ZERO, egui::Color32::from_black_alpha(36));
     }
     if active {
         ui.painter().rect_stroke(
             cover_rect.expand(3.0),
-            CornerRadius::same(13),
+            CornerRadius::ZERO,
             Stroke::new(2.0, theme::ACCENT),
             StrokeKind::Outside,
         );
@@ -351,11 +351,11 @@ fn card(ui: &mut Ui, game: &Game, selected: bool, width: f32, meta: &str, fracti
     let top = rect.min.y + (width * 1.5) + 10.0;
     if let Some(fraction) = fraction {
         let track = Rect::from_min_size(egui::pos2(rect.min.x, top), egui::vec2(width, 3.0));
-        ui.painter().rect_filled(track, CornerRadius::same(2), theme::RAISED);
+        ui.painter().rect_filled(track, CornerRadius::ZERO, theme::RAISED);
         let mut filled = track;
         filled.set_width(width * fraction.clamp(0.0, 1.0) * theme::fill_in(ui));
         let color = if fraction >= 1.0 { theme::GREEN } else { theme::ACCENT };
-        ui.painter().rect_filled(filled, CornerRadius::same(2), color);
+        ui.painter().rect_filled(filled, CornerRadius::ZERO, color);
     }
 
     let color = if active { theme::TEXT } else { egui::Color32::from_rgb(0xDD, 0xDD, 0xE4) };

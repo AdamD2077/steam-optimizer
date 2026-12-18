@@ -8,30 +8,30 @@ use eframe::egui::{
     Margin, RichText, Stroke, TextStyle, Ui,
 };
 
-// The palette of the design files.
-pub const BACKGROUND: Color32 = Color32::from_rgb(0x08, 0x08, 0x0B);
-pub const PANEL: Color32 = Color32::from_rgb(0x11, 0x11, 0x16);
-pub const ROW_HOVER: Color32 = Color32::from_rgb(0x1A, 0x1A, 0x22);
-pub const RAISED: Color32 = Color32::from_rgb(0x22, 0x22, 0x2B);
-pub const LINE: Color32 = Color32::from_rgb(0x26, 0x26, 0x2E);
-pub const LINE_STRONG: Color32 = Color32::from_rgb(0x33, 0x33, 0x3D);
-pub const TEXT: Color32 = Color32::from_rgb(0xF4, 0xF4, 0xF7);
-pub const MUTED: Color32 = Color32::from_rgb(0xA6, 0xA6, 0xB5);
-pub const ACCENT: Color32 = Color32::from_rgb(0xA7, 0x8B, 0xFA);
+// The terminal palette: near-black, phosphor green, amber and cyan.
+pub const BACKGROUND: Color32 = Color32::from_rgb(0x0A, 0x0A, 0x0A);
+pub const PANEL: Color32 = Color32::from_rgb(0x0C, 0x11, 0x0D);
+pub const ROW_HOVER: Color32 = Color32::from_rgb(0x12, 0x24, 0x16);
+pub const RAISED: Color32 = Color32::from_rgb(0x16, 0x30, 0x1A);
+pub const LINE: Color32 = Color32::from_rgb(0x1E, 0x3A, 0x23);
+pub const LINE_STRONG: Color32 = Color32::from_rgb(0x2E, 0x5E, 0x36);
+pub const TEXT: Color32 = Color32::from_rgb(0xD7, 0xF5, 0xDA);
+pub const MUTED: Color32 = Color32::from_rgb(0x7F, 0xA8, 0x86);
+pub const ACCENT: Color32 = Color32::from_rgb(0x7C, 0xFC, 0x8A);
 /// Text on an accent-coloured control.
-pub const ON_ACCENT: Color32 = Color32::from_rgb(0x15, 0x0B, 0x33);
+pub const ON_ACCENT: Color32 = Color32::from_rgb(0x06, 0x14, 0x09);
 /// Highlighted values.
-pub const ACCENT_LIGHT: Color32 = Color32::from_rgb(0xC4, 0xB5, 0xFD);
+pub const ACCENT_LIGHT: Color32 = Color32::from_rgb(0x8B, 0xE9, 0xFD);
 /// Text on a near-white control such as Play.
-pub const ON_LIGHT: Color32 = Color32::from_rgb(0x14, 0x10, 0x2E);
-pub const GREEN: Color32 = Color32::from_rgb(0xB9, 0xF2, 0x7C);
-pub const RED: Color32 = Color32::from_rgb(0xFF, 0x7A, 0x7A);
-pub const AMBER: Color32 = Color32::from_rgb(0xFF, 0xC9, 0x8A);
+pub const ON_LIGHT: Color32 = Color32::from_rgb(0x0A, 0x0A, 0x0A);
+pub const GREEN: Color32 = Color32::from_rgb(0x7C, 0xFC, 0x8A);
+pub const RED: Color32 = Color32::from_rgb(0xFF, 0x6B, 0x6B);
+pub const AMBER: Color32 = Color32::from_rgb(0xFF, 0xB4, 0x54);
 
 const CARD: Color32 = PANEL;
 const CARD_EDGE: Color32 = LINE;
 const CONTROL: Color32 = RAISED;
-const CONTROL_HOVER: Color32 = Color32::from_rgb(0x2D, 0x2D, 0x38);
+const CONTROL_HOVER: Color32 = Color32::from_rgb(0x1F, 0x44, 0x26);
 
 const TITLE_FAMILY: &str = "title";
 const SEMIBOLD_FAMILY: &str = "semibold";
@@ -58,10 +58,7 @@ pub fn mono(size: f32) -> FontId {
 
 fn install_fonts(ctx: &egui::Context) {
     let mut fonts = egui::FontDefinitions::default();
-    let bundled: [(&str, &'static [u8]); 4] = [
-        ("inter", include_bytes!("../../assets/fonts/Inter-Regular.otf")),
-        ("inter-semibold", include_bytes!("../../assets/fonts/Inter-SemiBold.otf")),
-        ("display-bold", include_bytes!("../../assets/fonts/InterDisplay-Bold.otf")),
+    let bundled: [(&str, &'static [u8]); 1] = [
         ("jetbrains-mono", include_bytes!("../../assets/fonts/JetBrainsMono-Medium.ttf")),
     ];
     for (name, bytes) in bundled {
@@ -74,9 +71,10 @@ fn install_fonts(ctx: &egui::Context) {
     let with = |first: &str| -> Vec<String> {
         std::iter::once(first.to_owned()).chain(fallback.iter().cloned()).collect()
     };
-    fonts.families.insert(Proportional, with("inter"));
-    fonts.families.insert(FontFamily::Name(SEMIBOLD_FAMILY.into()), with("inter-semibold"));
-    fonts.families.insert(FontFamily::Name(TITLE_FAMILY.into()), with("display-bold"));
+    // One typeface everywhere: the app is a terminal screen.
+    fonts.families.insert(Proportional, with("jetbrains-mono"));
+    fonts.families.insert(FontFamily::Name(SEMIBOLD_FAMILY.into()), with("jetbrains-mono"));
+    fonts.families.insert(FontFamily::Name(TITLE_FAMILY.into()), with("jetbrains-mono"));
     fonts.families.insert(FontFamily::Monospace, with("jetbrains-mono"));
     ctx.set_fonts(fonts);
 }
@@ -88,8 +86,8 @@ pub fn apply(ctx: &egui::Context) {
     ctx.all_styles_mut(|style| {
         style.text_styles.extend([
             (TextStyle::Heading, title_font(26.0)),
-            (TextStyle::Body, FontId::new(14.5, Proportional)),
-            (TextStyle::Button, FontId::new(14.5, Proportional)),
+            (TextStyle::Body, FontId::new(14.0, Proportional)),
+            (TextStyle::Button, FontId::new(14.0, Proportional)),
             (TextStyle::Small, FontId::new(12.5, Proportional)),
             (TextStyle::Monospace, mono(13.0)),
         ]);
@@ -108,10 +106,10 @@ pub fn apply(ctx: &egui::Context) {
         visuals.hyperlink_color = ACCENT_LIGHT;
         visuals.warn_fg_color = AMBER;
         visuals.error_fg_color = RED;
-        visuals.selection.bg_fill = Color32::from_rgb(0x4A, 0x3B, 0x8F);
+        visuals.selection.bg_fill = Color32::from_rgb(0x1F, 0x52, 0x2C);
         visuals.selection.stroke = Stroke::new(1.0, TEXT);
 
-        let radius = CornerRadius::same(8);
+        let radius = CornerRadius::ZERO;
         let widgets = &mut visuals.widgets;
         widgets.noninteractive.fg_stroke.color = TEXT;
         widgets.noninteractive.bg_stroke = Stroke::new(1.0, LINE);
@@ -150,7 +148,7 @@ fn frame(fill: Color32, edge: Color32) -> Frame {
     Frame::new()
         .fill(fill)
         .stroke(Stroke::new(1.0, edge))
-        .corner_radius(CornerRadius::same(14))
+        .corner_radius(CornerRadius::ZERO)
         .inner_margin(Margin::same(20))
 }
 
@@ -199,7 +197,7 @@ pub fn primary(text: impl Into<String>) -> Button<'static> {
 pub fn badge(ui: &mut Ui, text: &str, color: Color32) {
     Frame::new()
         .fill(color.gamma_multiply(0.14))
-        .corner_radius(CornerRadius::same(9))
+        .corner_radius(CornerRadius::ZERO)
         .inner_margin(Margin::symmetric(8, 2))
         .show(ui, |ui| {
             ui.label(RichText::new(text).small().color(color));
@@ -216,7 +214,7 @@ pub fn step(ui: &mut Ui, number: usize, done: bool, text: &str) {
         };
         Frame::new()
             .fill(color.gamma_multiply(0.18))
-            .corner_radius(CornerRadius::same(12))
+            .corner_radius(CornerRadius::ZERO)
             .inner_margin(Margin::symmetric(9, 2))
             .show(ui, |ui| {
                 ui.label(RichText::new(mark).strong().color(color));
@@ -303,9 +301,9 @@ pub fn toggle(ui: &mut Ui, on: &mut bool, label: &str) -> egui::Response {
         egui::vec2(40.0, 22.0),
     );
     let painter = ui.painter();
-    painter.rect_filled(track, CornerRadius::same(11), mix(LINE_STRONG, ACCENT, t));
+    painter.rect_filled(track, CornerRadius::ZERO, mix(LINE_STRONG, ACCENT, t));
     if response.has_focus() || response.hovered() {
-        painter.rect_stroke(track, CornerRadius::same(11), Stroke::new(1.0, ACCENT_LIGHT), egui::StrokeKind::Outside);
+        painter.rect_stroke(track, CornerRadius::ZERO, Stroke::new(1.0, ACCENT_LIGHT), egui::StrokeKind::Outside);
     }
     let knob = egui::pos2(track.left() + 11.0 + 18.0 * t, track.center().y);
     painter.circle_filled(knob, 8.0, mix(MUTED, ON_ACCENT, t));
@@ -322,7 +320,7 @@ pub fn chip(ui: &mut Ui, text: &str, selected: bool) -> egui::Response {
     let (rect, response) = ui.allocate_exact_size(size, egui::Sense::click());
     let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
     response.widget_info(|| egui::WidgetInfo::selected(egui::Role::RadioButton, true, selected, text));
-    let radius = egui::CornerRadius::same(17);
+    let radius = egui::CornerRadius::ZERO;
     let fill = if selected {
         TEXT
     } else if response.hovered() || response.has_focus() {
@@ -356,7 +354,7 @@ pub fn list<R>(ui: &mut Ui, add_contents: impl FnOnce(&mut Ui, &mut Rows) -> R) 
     let shown = Frame::new()
         .fill(CARD)
         .stroke(Stroke::new(1.0, CARD_EDGE))
-        .corner_radius(CornerRadius::same(14))
+        .corner_radius(CornerRadius::ZERO)
         .inner_margin(Margin::symmetric(20, 4))
         .shadow(lift())
         .show(ui, |ui| {
@@ -428,9 +426,9 @@ pub fn switch(ui: &mut Ui, on: &mut bool, name: &str) -> egui::Response {
     let t = ui.ctx().animate_bool(response.id, *on);
     let track = egui::Rect::from_center_size(rect.center(), egui::vec2(40.0, 22.0));
     let painter = ui.painter();
-    painter.rect_filled(track, CornerRadius::same(11), mix(LINE_STRONG, ACCENT, t));
+    painter.rect_filled(track, CornerRadius::ZERO, mix(LINE_STRONG, ACCENT, t));
     if response.has_focus() || response.hovered() {
-        painter.rect_stroke(track, CornerRadius::same(11), Stroke::new(1.0, ACCENT_LIGHT), egui::StrokeKind::Outside);
+        painter.rect_stroke(track, CornerRadius::ZERO, Stroke::new(1.0, ACCENT_LIGHT), egui::StrokeKind::Outside);
     }
     let knob = egui::pos2(track.left() + 11.0 + 18.0 * t, track.center().y);
     painter.circle_filled(knob, 8.0, mix(MUTED, ON_ACCENT, t));
@@ -459,7 +457,7 @@ pub fn toggle_chip(ui: &mut Ui, on: &mut bool, text: &str) -> egui::Response {
         response.mark_changed();
     }
     response.widget_info(|| egui::WidgetInfo::selected(egui::Role::CheckBox, enabled, *on, text));
-    let radius = CornerRadius::same(16);
+    let radius = CornerRadius::ZERO;
     let hot = response.hovered() || response.has_focus();
     let fill = if *on { mix(PANEL, ACCENT, 0.18) } else if hot { RAISED } else { BACKGROUND };
     let edge = if *on { mix(PANEL, ACCENT, 0.55) } else if hot { LINE_STRONG } else { LINE };
@@ -481,7 +479,7 @@ pub fn banner(ui: &mut Ui, color: Color32, strong: &str, rest: &str, hint: &str)
     let response = Frame::new()
         .fill(color.gamma_multiply(0.08))
         .stroke(Stroke::new(1.0, color.gamma_multiply(0.35)))
-        .corner_radius(CornerRadius::same(10))
+        .corner_radius(CornerRadius::ZERO)
         .inner_margin(Margin::symmetric(14, 9))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());

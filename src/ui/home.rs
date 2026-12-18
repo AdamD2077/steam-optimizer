@@ -377,7 +377,7 @@ pub fn big_button(
     let press = ctx.animate_bool_with_time(response.id.with("press"), response.is_pointer_button_down_on(), 0.08);
     let fill = theme::mix(theme::mix(fill, Color32::WHITE, 0.10 * hover), Color32::BLACK, 0.14 * press);
     let rect = rect.shrink2(rect.size() * 0.02 * press);
-    let radius = CornerRadius::same(10);
+    let radius = CornerRadius::ZERO;
     ui.painter().rect_filled(rect, radius, fill);
     if response.has_focus() {
         ui.painter().rect_stroke(rect, radius, Stroke::new(2.0, theme::TEXT), StrokeKind::Outside);
@@ -447,7 +447,7 @@ fn capsule(app: &mut App, ui: &mut Ui, game: &Game, wide: bool, size: egui::Vec2
     if !ui.is_rect_visible(outer) {
         return response;
     }
-    let radius = CornerRadius::same(10);
+    let radius = CornerRadius::ZERO;
     let painter = ui.painter();
     painter.rect_filled(picture, radius, app.tint(game.appid));
     let header = info.artwork.header.as_ref().filter(|_| wide);
@@ -472,7 +472,7 @@ fn capsule(app: &mut App, ui: &mut Ui, game: &Game, wide: bool, size: egui::Vec2
         painter.rect_filled(done, low, theme::ACCENT);
     }
     if focused {
-        painter.rect_stroke(picture.expand(3.0), CornerRadius::same(13), Stroke::new(2.0, theme::ACCENT), StrokeKind::Outside);
+        painter.rect_stroke(picture.expand(3.0), CornerRadius::ZERO, Stroke::new(2.0, theme::ACCENT), StrokeKind::Outside);
     }
 
     let name_pos = Pos2::new(outer.left(), outer.top() + margin + size.y + 12.0);

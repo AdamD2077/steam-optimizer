@@ -3,7 +3,6 @@
 
 mod game;
 mod game_page;
-mod grid;
 mod home;
 mod library;
 mod monitor;
@@ -972,7 +971,7 @@ impl App {
                 let left = ctx.animate_value_with_time(chosen_id.with("left"), chosen.left(), 0.20);
                 let right = ctx.animate_value_with_time(chosen_id.with("right"), chosen.right(), 0.20);
                 let rect = egui::Rect::from_x_y_ranges(left..=right, chosen.y_range());
-                ui.painter().set(slot, egui::Shape::rect_filled(rect, egui::CornerRadius::same(20), theme::TEXT));
+                ui.painter().set(slot, egui::Shape::rect_filled(rect, egui::CornerRadius::ZERO, theme::TEXT));
             }
 
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -1011,7 +1010,7 @@ impl App {
                             &mut visuals.widgets.hovered,
                             &mut visuals.widgets.active,
                         ] {
-                            state.corner_radius = egui::CornerRadius::same(22);
+                            state.corner_radius = egui::CornerRadius::ZERO;
                             state.bg_stroke = egui::Stroke::NONE;
                         }
                         visuals.selection.stroke = egui::Stroke::new(1.0, theme::ACCENT);
@@ -1059,7 +1058,7 @@ impl App {
             for (key, action) in hints {
                 egui::Frame::new()
                     .fill(theme::RAISED)
-                    .corner_radius(egui::CornerRadius::same(6))
+                    .corner_radius(egui::CornerRadius::ZERO)
                     .inner_margin(egui::Margin::symmetric(8, 3))
                     .show(ui, |ui| {
                         ui.label(egui::RichText::new(*key).font(theme::mono(12.0)).color(theme::TEXT));
@@ -1116,7 +1115,7 @@ fn pill(ui: &mut egui::Ui, text: &str, selected: bool) -> egui::Response {
     let size = egui::vec2(galley.size().x + 36.0, 40.0);
     let (rect, response) = ui.allocate_exact_size(size, egui::Sense::click());
     let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
-    let radius = egui::CornerRadius::same(20);
+    let radius = egui::CornerRadius::ZERO;
     let hover = ui.ctx().animate_bool_with_time(response.id, response.hovered() || response.has_focus(), 0.12);
     if selected {
         // The bar paints the pill itself, so it can slide.
@@ -1154,99 +1153,76 @@ impl eframe::App for App {
         }
         unlock::show(self, ui.ctx());
 
-        // The terminal look: each of its screens is one page of text.
-        let terminal = (self.settings.terminal_look || self.force_terminal) && !self.force_grid;
-        // A game's Optimize screen has one too; its details stay in the
-        // standard look, one key away.
+        // Every screen is one page of text. A game's Optimize screen keeps
+        // its details (diffs, ticks, undo, sessions, the log) one key away.
         let details_id = egui::Id::unique("terminal-details");
-        let optimize = match self.page {
-            Page::Tools(appid) if self.game_tab == (appid, game::GameTab::Optimize) => {
-                ui.ctx().data(|data| data.get_temp::<u32>(details_id)) != Some(appid)
+        let details = match self.page {
+            Page::Tools(appid) => {
+                self.game_tab != (appid, game::GameTab::Optimize)
+                    || ui.ctx().data(|data| data.get_temp::<u32>(details_id)) == Some(appid)
             }
             _ => {
                 ui.ctx().data_mut(|data| data.remove::<u32>(details_id));
                 false
             }
         };
-        if terminal && (optimize || matches!(self.page, Page::Home | Page::Settings | Page::Game(_))) {
-            if self.last_page != Some((self.page, self.game_tab.1)) {
-                self.last_page = Some((self.page, self.game_tab.1));
-                theme::restart_enter(ui.ctx());
-            }
-            egui::CentralPanel::default().frame(egui::Frame::new().fill(terminal::PAGE)).show(ui, |ui| {
-                ui.multiply_opacity(theme::enter(ui, 0));
-                match self.page {
-                    Page::Settings => term_settings::show(self, ui),
-                    Page::Game(appid) => term_game::show(self, ui, appid),
-                    Page::Tools(appid) => {
-                        let Some(game) = self.library.games.iter().find(|g| g.appid == appid).cloned() else {
-                            self.page = Page::Home;
-                            return;
-                        };
-                        optimize::prepare(self, &game);
-                        if optimize::terminal_page(self, ui, &game) {
-                            ui.ctx().data_mut(|data| data.insert_temp(details_id, appid));
-                        }
-                        optimize::handle_action(self, &game, ui.ctx());
-                    }
-                    _ => terminal::show(self, ui),
-                }
-            });
-            return;
-        }
-
-        // The test look: Home is only the grid, with no bars around it.
-        if self.page == Page::Home && (self.settings.test_look || self.force_grid) {
-            if self.last_page != Some((self.page, self.game_tab.1)) {
-                self.last_page = Some((self.page, self.game_tab.1));
-                theme::restart_enter(ui.ctx());
-            }
-            egui::CentralPanel::default().frame(egui::Frame::new().fill(grid::PAGE)).show(ui, |ui| {
-                ui.multiply_opacity(theme::enter(ui, 0));
-                grid::show(self, ui);
-            });
-            return;
-        }
-
-        // The top of Home takes the focused game's colour.
-        let bar_fill = match self.page {
-            Page::Home => home::focused(self).map_or(theme::BACKGROUND, |g| home::hero_tint(self.tint(g.appid))),
-            _ => theme::BACKGROUND,
-        };
-        egui::Panel::top("nav")
-            .frame(egui::Frame::new().fill(bar_fill).inner_margin(egui::Margin::symmetric(48, 14)))
-            .show_separator_line(false)
-            .show(ui, |ui| self.top_bar(ui, bar_fill));
-        egui::Panel::bottom("hints")
-            .frame(egui::Frame::new().fill(theme::PANEL).inner_margin(egui::Margin::symmetric(48, 12)))
-            .show_separator_line(false)
-            .show(ui, |ui| self.bottom_bar(ui));
-
-        let frame = match self.page {
-            Page::Home | Page::Game(_) => egui::Frame::new().fill(theme::BACKGROUND),
-            Page::Library => egui::Frame::new()
-                .fill(theme::BACKGROUND)
-                .inner_margin(egui::Margin { left: 48, right: 24, top: 8, bottom: 0 }),
-            _ => egui::Frame::new().fill(theme::BACKGROUND).inner_margin(egui::Margin::symmetric(24, 8)),
-        };
-        // A game's tabs count as pages of their own.
         let view = (self.page, self.game_tab.1);
         if self.last_page != Some(view) {
             self.last_page = Some(view);
             theme::restart_enter(ui.ctx());
         }
-        egui::CentralPanel::default().frame(frame).show(ui, |ui| {
-            // A new page fades in and settles upward.
-            let arrived = theme::enter(ui, 0);
-            ui.multiply_opacity(arrived);
-            ui.add_space((1.0 - arrived) * 14.0);
+        egui::CentralPanel::default().frame(egui::Frame::new().fill(terminal::PAGE)).show(ui, |ui| {
+            ui.multiply_opacity(theme::enter(ui, 0));
             match self.page {
-                Page::Home => home::show(self, ui),
-                Page::Library => library::show(self, ui),
-                Page::Game(appid) => game_page::show(self, ui, appid),
-                Page::Tools(appid) => game::show(self, ui, appid),
-                Page::MyPc => my_pc::show(self, ui),
-                Page::Settings => settings_page::show(self, ui),
+                Page::Home => terminal::show(self, ui),
+                Page::Settings => term_settings::show(self, ui),
+                Page::Game(appid) => term_game::show(self, ui, appid),
+                Page::Tools(appid) if !details => {
+                    let Some(game) = self.library.games.iter().find(|g| g.appid == appid).cloned() else {
+                        self.page = Page::Home;
+                        return;
+                    };
+                    optimize::prepare(self, &game);
+                    if optimize::terminal_page(self, ui, &game) {
+                        ui.ctx().data_mut(|data| data.insert_temp(details_id, appid));
+                    }
+                    optimize::handle_action(self, &game, ui.ctx());
+                }
+                Page::Tools(appid) => {
+                    // Escape leaves the details for the Optimize screen.
+                    let on_optimize = self.game_tab == (appid, game::GameTab::Optimize);
+                    if on_optimize && terminal::keys_free(ui) && terminal::pressed(ui, Key::Escape) {
+                        ui.ctx().data_mut(|data| data.remove::<u32>(details_id));
+                        return;
+                    }
+                    let name = self.library.games.iter().find(|g| g.appid == appid).map(|g| term_game::slug(&g.name)).unwrap_or_default();
+                    let leaf = if on_optimize { "details" } else { "sessions" };
+                    let screen = terminal::screen(self, ui, &format!("~/library/{name}/{leaf}"), None);
+                    let mut page = ui.new_child(egui::UiBuilder::new().max_rect(screen.body));
+                    game::show(self, &mut page, appid);
+                    screen.hints(ui, &[], "[Esc] back");
+                    if screen.crumb == Some(2) {
+                        ui.ctx().data_mut(|data| data.remove::<u32>(details_id));
+                        self.game_tab = (appid, game::GameTab::Optimize);
+                    } else {
+                        terminal::follow(self, screen.crumb, None);
+                    }
+                }
+                Page::Library | Page::MyPc => {
+                    let path = if self.page == Page::Library { "~/library/covers" } else { "~/my-pc" };
+                    let screen = terminal::screen(self, ui, path, None);
+                    let mut page = ui.new_child(egui::UiBuilder::new().max_rect(screen.body));
+                    if self.page == Page::Library {
+                        library::show(self, &mut page);
+                    } else {
+                        my_pc::show(self, &mut page);
+                    }
+                    let back = screen.hints(ui, &[("[Esc]", "back")], if self.page == Page::MyPc { "[F5] rescan" } else { "[F5] reload" });
+                    if back.is_some() || (terminal::keys_free(ui) && terminal::pressed(ui, Key::Escape)) {
+                        self.page = Page::Home;
+                    }
+                    terminal::follow(self, screen.crumb, None);
+                }
             }
         });
     }

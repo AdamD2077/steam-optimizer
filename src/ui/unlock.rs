@@ -264,7 +264,7 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
             let painter = ui.painter();
             let round = CornerRadius::same((HEIGHT / 2.0) as u8);
             // A soft glow, then the bar.
-            painter.rect_filled(bar.expand(6.0), CornerRadius::same(44), fade(theme::ACCENT).gamma_multiply(0.10));
+            painter.rect_filled(bar.expand(6.0), CornerRadius::ZERO, fade(theme::ACCENT).gamma_multiply(0.10));
             painter.rect_filled(bar, round, fade(theme::RAISED));
             painter.rect_stroke(bar, round, Stroke::new(1.5, fade(theme::ACCENT)), StrokeKind::Inside);
 

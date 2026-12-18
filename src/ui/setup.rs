@@ -149,7 +149,7 @@ fn command(ui: &mut Ui, number: usize, what: &str, line: &str) {
     });
     let frame = egui::Frame::new()
         .fill(theme::BACKGROUND)
-        .corner_radius(egui::CornerRadius::same(8))
+        .corner_radius(egui::CornerRadius::ZERO)
         .inner_margin(egui::Margin::symmetric(12, 8));
     let inner = frame.show(ui, |ui| {
         ui.horizontal(|ui| {
@@ -270,7 +270,7 @@ fn item(ui: &mut Ui, picked: bool, name: &str, detail: &str, right: impl FnOnce(
     let frame = egui::Frame::new()
         .fill(if picked { theme::mix(theme::PANEL, theme::ACCENT, 0.10) } else { theme::PANEL })
         .stroke(egui::Stroke::new(1.0, if picked { theme::ACCENT } else { theme::LINE }))
-        .corner_radius(egui::CornerRadius::same(12))
+        .corner_radius(egui::CornerRadius::ZERO)
         .inner_margin(egui::Margin::symmetric(18, 12));
     let inner = frame.show(ui, |ui| {
         ui.set_width(ui.available_width());
@@ -302,7 +302,7 @@ fn ai_step(app: &mut App, ui: &mut Ui, choose: &mut Option<usize>) {
             let frame = egui::Frame::new()
                 .fill(if picked { theme::mix(theme::PANEL, theme::ACCENT, 0.10) } else { theme::PANEL })
                 .stroke(egui::Stroke::new(1.0, if picked { theme::ACCENT } else { theme::LINE }))
-                .corner_radius(egui::CornerRadius::same(14))
+                .corner_radius(egui::CornerRadius::ZERO)
                 .inner_margin(egui::Margin::symmetric(20, 16));
             let mut head = egui::Rect::NOTHING;
             let inner = frame.show(ui, |ui| {
@@ -351,7 +351,7 @@ fn ai_step(app: &mut App, ui: &mut Ui, choose: &mut Option<usize>) {
             if response.has_focus() || (response.hovered() && !picked) {
                 ui.painter().rect_stroke(
                     inner.response.rect,
-                    egui::CornerRadius::same(14),
+                    egui::CornerRadius::ZERO,
                     egui::Stroke::new(1.0, theme::ACCENT_LIGHT),
                     egui::StrokeKind::Inside,
                 );

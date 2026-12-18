@@ -1340,9 +1340,9 @@ fn tab_chip(ui: &mut Ui, label: &str, count: Option<usize>, color: Color32, open
         theme::PANEL
     };
     let painter = ui.painter();
-    painter.rect_filled(rect, CornerRadius::same(17), fill);
+    painter.rect_filled(rect, CornerRadius::ZERO, fill);
     let edge = if response.has_focus() { theme::ACCENT_LIGHT } else { theme::LINE };
-    painter.rect_stroke(rect, CornerRadius::same(17), Stroke::new(1.0, edge), egui::StrokeKind::Inside);
+    painter.rect_stroke(rect, CornerRadius::ZERO, Stroke::new(1.0, edge), egui::StrokeKind::Inside);
     let mut x = rect.left() + 14.0;
     let text_size = text.size();
     painter.galley(egui::pos2(x, rect.center().y - text_size.y / 2.0), text, text_color);
@@ -1644,7 +1644,7 @@ fn stat(ui: &mut Ui, label: &str, now: Option<u32>, after: Option<u32>, color: C
             egui::pos2(rect.left() + number_size.x + 8.0, rect.bottom() - number_size.y / 2.0 - size.y / 2.0),
             size,
         );
-        painter.rect_filled(chip, CornerRadius::same(9), color.gamma_multiply(0.14));
+        painter.rect_filled(chip, CornerRadius::ZERO, color.gamma_multiply(0.14));
         painter.galley(chip.center() - galley.size() / 2.0, galley, color);
     }
     let hover = match (now, after) {
@@ -1672,8 +1672,8 @@ fn level_chart(ui: &mut Ui, chart: Chart<'_>) -> Option<usize> {
 
     let width = ui.available_width();
     let (rect, _) = ui.allocate_exact_size(egui::vec2(width, HEIGHT), Sense::hover());
-    ui.painter().rect_filled(rect, CornerRadius::same(12), theme::BACKGROUND);
-    ui.painter().rect_stroke(rect, CornerRadius::same(12), Stroke::new(1.0, theme::LINE), egui::StrokeKind::Inside);
+    ui.painter().rect_filled(rect, CornerRadius::ZERO, theme::BACKGROUND);
+    ui.painter().rect_stroke(rect, CornerRadius::ZERO, Stroke::new(1.0, theme::LINE), egui::StrokeKind::Inside);
     let count = LEVELS.len();
     let inner = rect.shrink(PAD);
     let column = inner.width() / count as f32;
@@ -1715,7 +1715,7 @@ fn level_chart(ui: &mut Ui, chart: Chart<'_>) -> Option<usize> {
         };
         let painter = ui.painter();
         if let Some(fill) = fill {
-            painter.rect_filled(slot.shrink2(egui::vec2(1.0, 0.0)), CornerRadius::same(9), fill);
+            painter.rect_filled(slot.shrink2(egui::vec2(1.0, 0.0)), CornerRadius::ZERO, fill);
         }
         let (name_font, name_color, number_color) = if strong {
             (theme::semibold(13.0), theme::ON_ACCENT, theme::ON_ACCENT)
@@ -1895,7 +1895,7 @@ fn menu_row(ui: &mut Ui, index: usize, setting: &GameSetting, row: MenuRow, item
         return None;
     }
     if response.hovered() {
-        ui.painter().rect_filled(rect, CornerRadius::same(8), theme::ROW_HOVER);
+        ui.painter().rect_filled(rect, CornerRadius::ZERO, theme::ROW_HOVER);
     }
     let problem = item.and_then(|item| match &item.status {
         Status::Failed(error) => Some(error.clone()),
@@ -1918,7 +1918,7 @@ fn menu_row(ui: &mut Ui, index: usize, setting: &GameSetting, row: MenuRow, item
             egui::pos2(left + 4.0, rect.center().y + 6.0),
         );
         let fill = if bar < bars { cost_color } else { theme::LINE_STRONG };
-        painter.rect_filled(shape, CornerRadius::same(1), fill);
+        painter.rect_filled(shape, CornerRadius::ZERO, fill);
     }
 
     // The stepper sits at the right edge: ‹ value ›.
@@ -1933,7 +1933,7 @@ fn menu_row(ui: &mut Ui, index: usize, setting: &GameSetting, row: MenuRow, item
     );
     let previous = arrow_at(value.left() - ARROW);
     let track = Rect::from_min_max(previous.left_top(), next.right_bottom()).expand(3.0);
-    painter.rect_filled(track, CornerRadius::same(10), theme::BACKGROUND);
+    painter.rect_filled(track, CornerRadius::ZERO, theme::BACKGROUND);
 
     // Name, cut short before the stepper.
     let name_left = rect.left() + 38.0;
@@ -2032,9 +2032,9 @@ fn menu_row(ui: &mut Ui, index: usize, setting: &GameSetting, row: MenuRow, item
         };
         let color = if enabled { theme::TEXT } else { theme::LINE_STRONG };
         let painter = ui.painter();
-        painter.rect_filled(at, CornerRadius::same(8), fill);
+        painter.rect_filled(at, CornerRadius::ZERO, fill);
         if response.has_focus() {
-            painter.rect_stroke(at, CornerRadius::same(8), Stroke::new(1.0, theme::ACCENT_LIGHT), egui::StrokeKind::Inside);
+            painter.rect_stroke(at, CornerRadius::ZERO, Stroke::new(1.0, theme::ACCENT_LIGHT), egui::StrokeKind::Inside);
         }
         painter.text(at.center() - egui::vec2(0.0, 1.0), egui::Align2::CENTER_CENTER, glyph, theme::semibold(17.0), color);
         if enabled && response.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
@@ -2082,7 +2082,7 @@ const TICK_WIDTH: f32 = 34.0;
 fn value_pill(ui: &mut Ui, value: &str) {
     let pill = egui::Frame::new()
         .fill(theme::RAISED)
-        .corner_radius(CornerRadius::same(8))
+        .corner_radius(CornerRadius::ZERO)
         .inner_margin(egui::Margin::symmetric(10, 4))
         .show(ui, |ui| {
             let text = RichText::new(value).font(theme::mono(13.0)).color(theme::ACCENT_LIGHT);
@@ -2316,7 +2316,7 @@ fn confirm_start(app: &mut App, ui: &mut Ui, game: &Game, has_anti_cheat: bool) 
 fn log_panel(ui: &mut Ui, log: &[LogLine], max_height: f32) {
     egui::Frame::new()
         .fill(ui.visuals().extreme_bg_color)
-        .corner_radius(egui::CornerRadius::same(6))
+        .corner_radius(egui::CornerRadius::ZERO)
         .inner_margin(egui::Margin::same(10))
         .show(ui, |ui| {
             egui::ScrollArea::vertical()
@@ -2463,7 +2463,7 @@ pub fn launch_options_concern(value: &str) -> Option<&'static str> {
 fn diff_view(ui: &mut Ui, lines: &[DiffLine]) {
     egui::Frame::new()
         .fill(ui.visuals().extreme_bg_color)
-        .corner_radius(egui::CornerRadius::same(6))
+        .corner_radius(egui::CornerRadius::ZERO)
         .inner_margin(egui::Margin::same(8))
         .show(ui, |ui| {
             ui.spacing_mut().item_spacing.y = 1.0;

@@ -47,6 +47,7 @@ pub fn show(app: &mut App, ui: &mut Ui, appid: u32) {
     }
     if game.on_steam() && !game.is_native() {
         app.fetcher.request(Job::ProtonDb(appid));
+        app.fetcher.request(Job::AntiCheat(appid));
     }
     app.saved(appid);
     let list = app.info(appid).achievements.clone();
@@ -81,6 +82,9 @@ fn achievements(app: &mut App, ui: &mut Ui, game: &Game, list: Option<&Achieveme
     if let Some(tier) = info.tier.clone().flatten() {
         facts.push(format!("protondb {tier}"));
     }
+    if let Some(found) = &info.anticheat {
+        facts.push(if found.works() { "anti-cheat works on linux".to_owned() } else { format!("anti-cheat: {}", found.status.to_lowercase()) });
+    }
     let mut screen = term::screen(app, ui, &format!("~/library/{}/achievements", slug(&game.name)), Some(&facts.join(" · ")));
     let rest = screen.title(ui, &game.name, "");
 
@@ -94,6 +98,10 @@ fn achievements(app: &mut App, ui: &mut Ui, game: &Game, list: Option<&Achieveme
     let guide = free && term::pressed(ui, Key::G);
     let pin = free && term::pressed(ui, Key::I);
     let cancel = free && term::pressed(ui, Key::C);
+    let check = free && term::pressed(ui, Key::V);
+    // Ludusavi is asked by Steam id, which a Heroic game has not.
+    let can_back_up = game.on_steam() && app.scan.as_ref().is_some_and(|scan| scan.tools.ludusavi.installed);
+    let back_up = can_back_up && free && term::pressed(ui, Key::B);
 
     let Some(list) = list else {
         let words = if game.on_steam() {
@@ -283,6 +291,37 @@ fn achievements(app: &mut App, ui: &mut Ui, game: &Game, list: Option<&Achieveme
             } else if let Some(reason) = path::unavailable(app) {
                 write(reason, ORANGE);
             }
+            // What the player's own save shows for it.
+            write("MY SAVE", DIM);
+            match path::check_status(app, appid, &item.id) {
+                Status::Working(line) => {
+                    write(&line, ORANGE);
+                    ui.ctx().request_repaint_after(std::time::Duration::from_secs(1));
+                }
+                Status::Failed(message) => write(&message, ORANGE),
+                Status::Idle => {}
+            }
+            match app.saved(appid).checks.get(&item.id).cloned() {
+                Some(found) => {
+                    if !found.summary.is_empty() {
+                        write(&found.summary, TEXT);
+                    }
+                    for missing in &found.left {
+                        let line = if missing.hint.is_empty() { format!("[ ] {}", missing.name) } else { format!("[ ] {} · {}", missing.name, missing.hint) };
+                        write(&line, ORANGE);
+                    }
+                    if !found.have.is_empty() {
+                        write(&format!("[x] {}", found.have.join(" · ")), GREEN);
+                    }
+                    if !found.note.is_empty() {
+                        write(&found.note, ORANGE);
+                    }
+                    let age = crate::savefile::now().saturating_sub(found.checked_at);
+                    let when = if age < 60 { "just now".to_owned() } else { format!("{} ago", fmt::span(age)) };
+                    write(&format!("{} · checked {when} · [V] checks again", found.save), DIM);
+                }
+                None => write("[V] has the AI read your save and list what is left. The save is not changed.", DIM),
+            }
         }
 
         ui.painter().hline(inner.x_range(), foot, Stroke::new(1.0, EDGE));
@@ -293,6 +332,17 @@ fn achievements(app: &mut App, ui: &mut Ui, game: &Game, list: Option<&Achieveme
             }
             let drawn = term::text(ui, Pos2::new(x, foot + 22.0), Align2::LEFT_CENTER, key, SIZE, ORANGE);
             x = term::text(ui, Pos2::new(drawn.right() + 10.0, foot + 22.0), Align2::LEFT_CENTER, what, SIZE, DIM).right() + 24.0;
+        }
+        if can_back_up {
+            let words = match (&app.save_job, &app.save_result) {
+                (Some((id, _)), _) if *id == appid => ("backing up saves…".to_owned(), ORANGE),
+                (_, Some((id, Ok(done)))) if *id == appid => (format!("saves backed up: {} files, {}", done.files, fmt::size(done.bytes)), GREEN),
+                (_, Some((id, Err(error)))) if *id == appid => (format!("saves were not backed up. {error}"), ORANGE),
+                _ => ("back up saves".to_owned(), DIM),
+            };
+            let drawn = term::text(ui, Pos2::new(x, foot + 22.0), Align2::LEFT_CENTER, "[B]", SIZE, ORANGE);
+            let room = Rect::from_min_max(Pos2::new(drawn.right() + 10.0, foot + 10.0), Pos2::new(inner.right(), foot + 34.0));
+            term::clipped(ui, room, &words.0, SIZE, words.1);
         }
         if done < total {
             let offer = if app.saved(appid).route.is_some() { "shows the order to do them in." } else { "builds an order to do them in." };
@@ -343,6 +393,12 @@ fn achievements(app: &mut App, ui: &mut Ui, game: &Game, list: Option<&Achieveme
     }
     if cancel {
         path::cancel(app);
+    }
+    if let Some(item) = item.filter(|item| check && app.path.is_open(&item.id)) {
+        path::check_save(app, game, &item.id, ui.ctx());
+    }
+    if back_up {
+        app.start_save_backup(appid, ui.ctx());
     }
     if to_path {
         toggle_path(app, ui, game);

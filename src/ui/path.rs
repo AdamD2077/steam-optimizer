@@ -329,7 +329,7 @@ pub(super) fn guide_panel(app: &mut App, ui: &mut Ui, game: &Game, item: &Achiev
     egui::Frame::new()
         .fill(theme::PANEL)
         .stroke(Stroke::new(1.0, theme::LINE))
-        .corner_radius(CornerRadius::same(14))
+        .corner_radius(CornerRadius::ZERO)
         .inner_margin(egui::Margin::symmetric(20, 16))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
@@ -430,7 +430,7 @@ fn check_panel(app: &mut App, ui: &mut Ui, game: &Game, item: &Achievement) {
     egui::Frame::new()
         .fill(theme::PANEL)
         .stroke(Stroke::new(1.0, theme::LINE))
-        .corner_radius(CornerRadius::same(14))
+        .corner_radius(CornerRadius::ZERO)
         .inner_margin(egui::Margin::symmetric(20, 16))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
@@ -615,7 +615,7 @@ fn detail(app: &mut App, ui: &mut Ui, game: &Game, number: usize, stop: &Stop, i
     let frame = egui::Frame::new()
         .fill(theme::PANEL)
         .stroke(Stroke::new(1.0, theme::LINE_STRONG))
-        .corner_radius(CornerRadius::same(14))
+        .corner_radius(CornerRadius::ZERO)
         .inner_margin(egui::Margin::symmetric(20, 16))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
@@ -781,7 +781,7 @@ fn graph(
                     // for the violet "next" card.
                     ui.painter().rect_stroke(
                         rect.expand(4.0),
-                        CornerRadius::same(16),
+                        CornerRadius::ZERO,
                         Stroke::new(2.0, theme::TEXT),
                         StrokeKind::Inside,
                     );
@@ -861,7 +861,7 @@ fn card(
     } else {
         theme::LINE_STRONG
     };
-    let radius = CornerRadius::same(12);
+    let radius = CornerRadius::ZERO;
     ui.painter().rect_filled(rect, radius, fill);
     ui.painter().rect_stroke(rect, radius, Stroke::new(if is_next { 1.5 } else { 1.0 }, line), StrokeKind::Inside);
 
@@ -945,6 +945,26 @@ pub(super) fn status(app: &App, appid: u32, guide: Option<&str>) -> Status {
     match app.path.error.as_ref().filter(|(failed, what, _)| *failed == appid && *what == kind) {
         Some((_, _, message)) => Status::Failed(message.clone()),
         None => Status::Idle,
+    }
+}
+
+/// The run that reads the player's save for the achievement `id`.
+pub(super) fn check_status(app: &App, appid: u32, id: &str) -> Status {
+    let kind = Kind::Check(id.to_owned());
+    if let Some(job) = app.path.job.as_ref().filter(|job| job.appid == appid && job.kind == kind) {
+        return Status::Working(format!("{} is reading your save · {}", job.backend, fmt::elapsed(job.started.elapsed().as_secs())));
+    }
+    match app.path.error.as_ref().filter(|(failed, what, _)| *failed == appid && *what == kind) {
+        Some((_, _, message)) => Status::Failed(message.clone()),
+        None => Status::Idle,
+    }
+}
+
+/// Have the AI read the player's save for an achievement. The save is
+/// not changed.
+pub(super) fn check_save(app: &mut App, game: &Game, id: &str, ctx: &egui::Context) {
+    if unavailable(app).is_none() {
+        start(app, game, Kind::Check(id.to_owned()), ctx);
     }
 }
 
