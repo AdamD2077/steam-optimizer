@@ -218,30 +218,24 @@ fn play(app: &mut App, ui: &mut Ui) {
 fn about(app: &mut App, ui: &mut Ui) {
     let running = app.ai_busy();
     theme::list(ui, |ui, rows| {
-        let mut grid = app.settings.test_look;
-        rows.add(ui, "Test look: icon grid", "Home becomes a plain grid of games", |ui| {
-            theme::switch(ui, &mut grid, "Test look: icon grid").on_hover_text(
-                "An experiment. Home shows only your games as square tiles on a navy page, with a \
-                 gear for Settings. Arrow keys move, Enter opens a game. Switch it off here to get \
-                 the usual Home back.",
-            );
+        let looks = ["Standard", "Icon grid", "Terminal"];
+        let now = if app.settings.terminal_look {
+            2
+        } else if app.settings.test_look {
+            1
+        } else {
+            0
+        };
+        let mut pick = now;
+        rows.add(ui, "Home look", "Icon grid and Terminal are experiments", |ui| {
+            egui::ComboBox::from_id_salt("home_look").selected_text(looks[now]).show_ui(ui, |ui| {
+                for (index, name) in looks.iter().enumerate() {
+                    ui.selectable_value(&mut pick, index, *name);
+                }
+            });
         });
-        let mut terminal = app.settings.terminal_look;
-        rows.add(ui, "Test look: terminal", "Home becomes a text screen: list, facts, keys", |ui| {
-            theme::switch(ui, &mut terminal, "Test look: terminal").on_hover_text(
-                "An experiment. Home shows the library as a terminal screen: games on the left, the \
-                 selected game's facts on the right. j/k or the arrows move, Enter plays, O optimizes, \
-                 A opens achievements, S opens Settings. Switch it off here to get the usual Home back.",
-            );
-        });
-        // One test look at a time: the one just switched on wins.
-        if terminal && !app.settings.terminal_look {
-            grid = false;
-        } else if grid && !app.settings.test_look {
-            terminal = false;
-        }
-        app.settings.test_look = grid;
-        app.settings.terminal_look = terminal;
+        app.settings.test_look = pick == 1;
+        app.settings.terminal_look = pick == 2;
         version(app, ui, rows);
         app_menu(app, ui, rows);
         if let Some(dir) = paths::data_dir() {
@@ -259,9 +253,8 @@ fn about(app: &mut App, ui: &mut Ui) {
     });
 }
 
-/// The running version, and updating to a newer one from GitHub.
-fn version(app: &mut App, ui: &mut Ui, rows: &mut theme::Rows) {
-    // Results of the worker threads.
+/// Take in what the update's worker threads have finished.
+pub(super) fn poll_update(app: &mut App) {
     let next = match &app.update {
         Update::Checking(rx) => match rx.try_recv() {
             Ok(Ok(Some(release))) => Some(Update::Available(release)),
@@ -281,9 +274,11 @@ fn version(app: &mut App, ui: &mut Ui, rows: &mut theme::Rows) {
     if let Some(next) = next {
         app.update = next;
     }
+}
 
-    let mut next = None;
-    let note = match &app.update {
+/// Where the update stands, in a few words.
+pub(super) fn update_note(app: &App) -> String {
+    match &app.update {
         Update::Idle | Update::Failed(_) if update::replaced() => "Restart needed".to_owned(),
         Update::UpToDate => "Up to date".to_owned(),
         Update::Checking(_) => "Checking…".to_owned(),
@@ -291,22 +286,70 @@ fn version(app: &mut App, ui: &mut Ui, rows: &mut theme::Rows) {
         Update::Installing(version, _) => format!("Installing {version}…"),
         Update::Installed(version) => format!("{version} installed"),
         Update::Idle | Update::Failed(_) => String::new(),
-    };
+    }
+}
+
+/// Ask GitHub for the newest release. Nothing is downloaded yet.
+pub(super) fn start_check(ctx: &egui::Context) -> Update {
+    let (tx, rx) = mpsc::channel();
+    let ctx = ctx.clone();
+    std::thread::spawn(move || {
+        let _ = tx.send(update::check());
+        ctx.request_repaint();
+    });
+    Update::Checking(rx)
+}
+
+/// Download, check and install a release.
+pub(super) fn start_install(ctx: &egui::Context, release: &Release) -> Update {
+    let (tx, rx) = mpsc::channel();
+    let ctx = ctx.clone();
+    let release = release.clone();
+    let version = release.version.clone();
+    std::thread::spawn(move || {
+        let _ = tx.send(update::install(&release));
+        ctx.request_repaint();
+    });
+    Update::Installing(version, rx)
+}
+
+/// Switch saving through the running Steam on or off, in every Steam folder.
+pub(super) fn set_live_steam(app: &mut App, on: bool) {
+    use crate::steam::remote;
+    let mut error = None;
+    for root in &app.library.roots {
+        let result = if on {
+            remote::switch_on(&root.path).map(|created| {
+                if created {
+                    app.settings.live_steam_markers.insert(root.path.clone());
+                }
+            })
+        } else if app.settings.live_steam_markers.remove(&root.path) {
+            remote::switch_off(&root.path)
+        } else {
+            // The file was there before; another tool may need it.
+            Ok(())
+        };
+        error = error.or(result.err());
+    }
+    app.settings.live_steam = on && error.is_none();
+    remote::set_enabled(app.settings.live_steam);
+    settings::save(&app.settings);
+    app.steam_switch_error = error;
+}
+
+/// The running version, and updating to a newer one from GitHub.
+fn version(app: &mut App, ui: &mut Ui, rows: &mut theme::Rows) {
+    poll_update(app);
+    let mut next = None;
+    let note = update_note(app);
     rows.add(ui, &format!("Version {}", update::current()), &note, |ui| {
         let check = |ui: &mut Ui, label: &str| {
             ui.button(label)
                 .on_hover_text("Asks GitHub for the newest release. Nothing is downloaded yet.")
                 .clicked()
         };
-        let start_check = |ui: &Ui| {
-            let (tx, rx) = mpsc::channel();
-            let ctx = ui.ctx().clone();
-            std::thread::spawn(move || {
-                let _ = tx.send(update::check());
-                ctx.request_repaint();
-            });
-            Update::Checking(rx)
-        };
+        let start_check = |ui: &Ui| start_check(ui.ctx());
         let mut restart = |ui: &mut Ui, hint: &str| {
             let button = ui.add(theme::primary("Restart"));
             let button = if hint.is_empty() { button } else { button.on_hover_text(hint) };
@@ -344,15 +387,7 @@ fn version(app: &mut App, ui: &mut Ui, rows: &mut theme::Rows) {
                     )
                     .clicked();
                 if clicked {
-                    let (tx, rx) = mpsc::channel();
-                    let ctx = ui.ctx().clone();
-                    let release = release.clone();
-                    let version = release.version.clone();
-                    std::thread::spawn(move || {
-                        let _ = tx.send(update::install(&release));
-                        ctx.request_repaint();
-                    });
-                    next = Some(Update::Installing(version, rx));
+                    next = Some(start_install(ui.ctx(), release));
                 }
             }
             Update::Installed(_) => restart(ui, ""),
@@ -442,26 +477,7 @@ fn steam(app: &mut App, ui: &mut Ui) {
             .inner;
         rows.end(ui);
         if changed {
-            let mut error = None;
-            for root in &app.library.roots {
-                let result = if on {
-                    remote::switch_on(&root.path).map(|created| {
-                        if created {
-                            app.settings.live_steam_markers.insert(root.path.clone());
-                        }
-                    })
-                } else if app.settings.live_steam_markers.remove(&root.path) {
-                    remote::switch_off(&root.path)
-                } else {
-                    // The file was there before; another tool may need it.
-                    Ok(())
-                };
-                error = error.or(result.err());
-            }
-            app.settings.live_steam = on && error.is_none();
-            remote::set_enabled(app.settings.live_steam);
-            settings::save(&app.settings);
-            app.steam_switch_error = error;
+            set_live_steam(app, on);
         }
         if let Some(error) = &app.steam_switch_error {
             ui.colored_label(theme::RED, error);

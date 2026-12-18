@@ -8,18 +8,18 @@ use eframe::egui::{self, Align2, Color32, CursorIcon, Key, Pos2, Rect, Sense, St
 use super::{game::GameTab, theme, App, Page};
 use crate::{fmt, paths};
 
-pub const PAGE: Color32 = Color32::from_rgb(0x0A, 0x0A, 0x0A);
-const GREEN: Color32 = Color32::from_rgb(0x7C, 0xFF, 0x8A);
-const ORANGE: Color32 = Color32::from_rgb(0xFF, 0xB4, 0x54);
-const TEXT: Color32 = Color32::from_rgb(0xD7, 0xF5, 0xDA);
-const DIM: Color32 = Color32::from_rgb(0x7C, 0x91, 0x7F);
-const EDGE: Color32 = Color32::from_rgb(0x1F, 0x52, 0x2C);
-const TRACK: Color32 = Color32::from_rgb(0x15, 0x30, 0x1B);
-const ON_GREEN: Color32 = Color32::from_rgb(0x06, 0x14, 0x09);
+pub(super) const PAGE: Color32 = Color32::from_rgb(0x0A, 0x0A, 0x0A);
+pub(super) const GREEN: Color32 = Color32::from_rgb(0x7C, 0xFF, 0x8A);
+pub(super) const ORANGE: Color32 = Color32::from_rgb(0xFF, 0xB4, 0x54);
+pub(super) const TEXT: Color32 = Color32::from_rgb(0xD7, 0xF5, 0xDA);
+pub(super) const DIM: Color32 = Color32::from_rgb(0x7C, 0x91, 0x7F);
+pub(super) const EDGE: Color32 = Color32::from_rgb(0x1F, 0x52, 0x2C);
+pub(super) const TRACK: Color32 = Color32::from_rgb(0x15, 0x30, 0x1B);
+pub(super) const ON_GREEN: Color32 = Color32::from_rgb(0x06, 0x14, 0x09);
 
-const MARGIN: f32 = 36.0;
+pub(super) const MARGIN: f32 = 36.0;
 const ROW: f32 = 46.0;
-const SIZE: f32 = 16.0;
+pub(super) const SIZE: f32 = 16.0;
 
 fn selected_id() -> egui::Id {
     egui::Id::unique("terminal-selected")
@@ -35,7 +35,7 @@ enum Ask {
 }
 
 /// Text at a point; returns the rectangle it took.
-fn text(ui: &Ui, pos: Pos2, anchor: Align2, text: &str, size: f32, color: Color32) -> Rect {
+pub(super) fn text(ui: &Ui, pos: Pos2, anchor: Align2, text: &str, size: f32, color: Color32) -> Rect {
     ui.painter().text(pos, anchor, text, theme::mono(size), color)
 }
 
@@ -303,4 +303,185 @@ fn act(app: &mut App, ask: Option<Ask>, appid: Option<u32>) {
         (Some(Ask::Achievements), Some(appid)) => app.open_game(appid),
         _ => {}
     }
+}
+
+/// The parts every terminal screen shares: the line along the top, the
+/// keys along the bottom, and the room between them.
+pub(super) struct Screen {
+    pub body: Rect,
+    full: Rect,
+    bottom: f32,
+}
+
+/// Start a screen: `path` after the app's name on the left, `right` on
+/// the right (the machine and the AI when none is given).
+pub(super) fn screen(app: &App, ui: &Ui, path: &str, right: Option<&str>) -> Screen {
+    let full = ui.max_rect().shrink(MARGIN);
+    let top = full.top() + 10.0;
+    let name = text(ui, Pos2::new(full.left(), top), Align2::LEFT_CENTER, "steam-optimizer", SIZE, ORANGE);
+    text(ui, Pos2::new(name.right() + 10.0, top), Align2::LEFT_CENTER, path, SIZE, TEXT);
+    let machine;
+    let right = match right {
+        Some(right) => right,
+        None => {
+            let ai = if app.ai_busy() {
+                "AI working"
+            } else if app.backends.is_empty() {
+                "AI off"
+            } else {
+                "AI ready"
+            };
+            machine = format!("{} · {ai}", app.hardware_summary());
+            &machine
+        }
+    };
+    text(ui, Pos2::new(full.right(), top), Align2::RIGHT_CENTER, right, SIZE, DIM);
+    let bottom = full.bottom() - 22.0;
+    let body = Rect::from_min_max(Pos2::new(full.left(), top + 30.0), Pos2::new(full.right(), bottom - 38.0));
+    Screen { body, full, bottom }
+}
+
+impl Screen {
+    /// The screen's big orange title, with a quiet note after it. Returns
+    /// where the note ended, for anything else that belongs on that line.
+    pub fn title(&mut self, ui: &Ui, title: &str, note: &str) -> Rect {
+        let y = self.body.top() + 26.0;
+        // A long name gets smaller letters rather than running off the screen.
+        let size = match title.chars().count() {
+            0..=26 => 38.0,
+            27..=38 => 28.0,
+            _ => 21.0,
+        };
+        let drawn = text(ui, Pos2::new(self.body.left(), y), Align2::LEFT_CENTER, title, size, ORANGE);
+        let note = text(ui, Pos2::new(drawn.right() + 24.0, y + 8.0), Align2::LEFT_CENTER, note, SIZE, DIM);
+        self.body.min.y += 66.0;
+        Rect::from_min_max(Pos2::new(note.right(), y - 20.0), Pos2::new(self.body.right(), y + 28.0))
+    }
+
+    /// The keys along the bottom. A key whose text starts with `!` is the
+    /// screen's main action, drawn as a filled button. Returns the one
+    /// that was clicked.
+    pub fn hints(&self, ui: &Ui, keys: &[(&str, &str)], right: &str) -> Option<usize> {
+        let mut clicked = None;
+        let mut x = self.full.left();
+        let y = self.bottom;
+        for (index, (key, what)) in keys.iter().enumerate() {
+            let id = ui.scope_id().with(("hint", index));
+            let glyph = SIZE * 0.6;
+            if let Some(key) = key.strip_prefix('!') {
+                let label = format!("{key} {what}");
+                let rect = Rect::from_min_size(Pos2::new(x, y - 22.0), egui::vec2(label.chars().count() as f32 * glyph + 36.0, 44.0));
+                let response = ui.interact(rect, id, Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
+                response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &label));
+                let fill = if response.hovered() { theme::mix(ORANGE, Color32::WHITE, 0.2) } else { ORANGE };
+                ui.painter().rect_filled(rect, 0.0, fill);
+                text(ui, rect.center(), Align2::CENTER_CENTER, &label, SIZE, PAGE);
+                if response.clicked() {
+                    clicked = Some(index);
+                }
+                x = rect.right() + 28.0;
+                continue;
+            }
+            let width = (key.chars().count() + what.chars().count()) as f32 * glyph + 10.0;
+            let hit = Rect::from_min_size(Pos2::new(x, y - 14.0), egui::vec2(width, 28.0));
+            let response = ui.interact(hit, id, Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
+            response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, *what));
+            let drawn = text(ui, Pos2::new(x, y), Align2::LEFT_CENTER, key, SIZE, ORANGE);
+            let color = if response.hovered() { GREEN } else { TEXT };
+            let word = text(ui, Pos2::new(drawn.right() + 10.0, y), Align2::LEFT_CENTER, what, SIZE, color);
+            if response.clicked() {
+                clicked = Some(index);
+            }
+            x = word.right() + 28.0;
+        }
+        text(ui, Pos2::new(self.full.right(), y), Align2::RIGHT_CENTER, right, SIZE, DIM);
+        clicked
+    }
+}
+
+/// A bordered box, and the room inside it.
+pub(super) fn panel(ui: &Ui, rect: Rect) -> Rect {
+    ui.painter().rect_stroke(rect, 0.0, Stroke::new(1.0, EDGE), StrokeKind::Inside);
+    rect.shrink2(egui::vec2(22.0, 18.0))
+}
+
+/// Two boxes side by side; the right one `right` wide, or the given share
+/// of the room when that is 1 or less.
+pub(super) fn split(body: Rect, right: f32) -> (Rect, Rect) {
+    let gap = 18.0;
+    let right = if right <= 1.0 { (body.width() - gap) * right } else { right.min(body.width() * 0.5) };
+    let cut = body.right() - right;
+    (
+        Rect::from_min_max(body.min, Pos2::new(cut - gap, body.bottom())),
+        Rect::from_min_max(Pos2::new(cut, body.top()), body.max),
+    )
+}
+
+/// One row of a list: filled green when it is the chosen one. Returns
+/// whether it was clicked and the colours for its text and its quiet text.
+pub(super) fn row(ui: &Ui, rect: Rect, id: impl std::hash::Hash + std::fmt::Debug, picked: bool, name: &str) -> (egui::Response, Color32, Color32) {
+    let hit = rect.expand2(egui::vec2(10.0, 0.0));
+    let response = ui.interact(hit, ui.scope_id().with(id), Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
+    response.widget_info(|| egui::WidgetInfo::selected(egui::Role::RadioButton, true, picked, name));
+    if picked {
+        ui.painter().rect_filled(hit, 0.0, GREEN);
+    } else if response.hovered() {
+        ui.painter().rect_filled(hit, 0.0, TRACK);
+    }
+    let (main, quiet) = if picked { (ON_GREEN, ON_GREEN) } else { (TEXT, DIM) };
+    (response, main, quiet)
+}
+
+/// Text cut to fit `room`.
+pub(super) fn clipped(ui: &Ui, room: Rect, words: &str, size: f32, color: Color32) {
+    ui.painter().with_clip_rect(room.intersect(ui.clip_rect())).text(
+        Pos2::new(room.left(), room.center().y),
+        Align2::LEFT_CENTER,
+        words,
+        theme::mono(size),
+        color,
+    );
+}
+
+/// Wrapped text from `pos` down, `width` wide. Returns its height.
+pub(super) fn wrapped(ui: &Ui, pos: Pos2, width: f32, words: &str, size: f32, color: Color32) -> f32 {
+    let galley = ui.painter().layout(words.to_owned(), theme::mono(size), color, width);
+    let height = galley.size().y;
+    ui.painter().galley(pos, galley, color);
+    height
+}
+
+/// A bar filled to `fraction`.
+pub(super) fn bar(ui: &Ui, rect: Rect, fraction: f32, on_green: bool) {
+    let (track, fill) = if on_green { (Color32::from_rgb(0x3E, 0x9A, 0x4A), ON_GREEN) } else { (TRACK, GREEN) };
+    ui.painter().rect_filled(rect, 0.0, track);
+    let done = Rect::from_min_size(rect.min, egui::vec2(rect.width() * fraction.clamp(0.0, 1.0), rect.height()));
+    ui.painter().rect_filled(done, 0.0, fill);
+}
+
+/// Keys belong to the screen only while nothing is being typed into.
+pub(super) fn keys_free(ui: &Ui) -> bool {
+    ui.memory(|m| m.focused().is_none())
+}
+
+/// A key pressed with no modifier, taken so nothing else acts on it.
+pub(super) fn pressed(ui: &Ui, key: Key) -> bool {
+    ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, key))
+}
+
+/// Move a list's cursor with j/k, the arrows, Home and End.
+pub(super) fn step(ui: &Ui, selected: usize, count: usize) -> usize {
+    if count == 0 {
+        return 0;
+    }
+    let down = i32::from(pressed(ui, Key::ArrowDown) | pressed(ui, Key::J));
+    let up = i32::from(pressed(ui, Key::ArrowUp) | pressed(ui, Key::K));
+    let mut selected = (selected as i32 + down - up).clamp(0, count as i32 - 1) as usize;
+    if pressed(ui, Key::Home) {
+        selected = 0;
+    }
+    if pressed(ui, Key::End) {
+        selected = count - 1;
+    }
+    selected
 }

@@ -668,7 +668,7 @@ fn detail(app: &mut App, ui: &mut Ui, game: &Game, number: usize, stop: &Stop, i
 }
 
 /// The first stop that is still locked.
-fn next_stop<'a>(route: &'a Route, items: &BTreeMap<&str, &Achievement>) -> Option<&'a Stop> {
+pub(super) fn next_stop<'a>(route: &'a Route, items: &BTreeMap<&str, &Achievement>) -> Option<&'a Stop> {
     route.stops.iter().find(|stop| items.get(stop.id.as_str()).is_some_and(|item| !item.unlocked()))
 }
 
@@ -922,6 +922,63 @@ fn card(
         ui.label(RichText::new("Click for the full description and the AI guide").small().weak());
     });
     clicked
+}
+
+/// How an AI run for a game stands, for the terminal look.
+pub(super) enum Status {
+    Idle,
+    /// One line: who is working, for how long, and its newest progress.
+    Working(String),
+    Failed(String),
+}
+
+/// The run for a game's path, or for the guide of the achievement `guide`.
+pub(super) fn status(app: &App, appid: u32, guide: Option<&str>) -> Status {
+    let kind = guide.map_or(Kind::Route, |id| Kind::Guide(id.to_owned()));
+    if let Some(job) = app.path.job.as_ref().filter(|job| job.appid == appid && job.kind == kind) {
+        let mut line = format!("{} is working · {}", job.backend, fmt::elapsed(job.started.elapsed().as_secs()));
+        if !job.last.is_empty() {
+            line = format!("{line} · {}", job.last);
+        }
+        return Status::Working(line);
+    }
+    match app.path.error.as_ref().filter(|(failed, what, _)| *failed == appid && *what == kind) {
+        Some((_, _, message)) => Status::Failed(message.clone()),
+        None => Status::Idle,
+    }
+}
+
+/// Stop the AI run in progress, if there is one.
+pub(super) fn cancel(app: &App) {
+    if let Some(job) = &app.path.job {
+        job.cancel.cancel();
+    }
+}
+
+/// Ask the AI for a path, replacing the one there is.
+pub(super) fn rebuild(app: &mut App, game: &Game, ctx: &egui::Context) {
+    if unavailable(app).is_none() {
+        start(app, game, Kind::Route, ctx);
+    }
+}
+
+/// Open an achievement's guide, asking the AI for it when none is saved.
+pub(super) fn open_guide(app: &mut App, game: &Game, id: &str, ctx: &egui::Context) {
+    app.path.open = Some(id.to_owned());
+    if !app.saved(game.appid).guides.contains_key(id) && unavailable(app).is_none() {
+        start(app, game, Kind::Guide(id.to_owned()), ctx);
+    }
+}
+
+impl State {
+    /// The achievement that is selected on the path, or whose guide is open.
+    pub(super) fn selected(&self) -> Option<&str> {
+        self.open.as_deref()
+    }
+
+    pub(super) fn select(&mut self, id: Option<String>) {
+        self.open = id;
+    }
 }
 
 #[cfg(test)]

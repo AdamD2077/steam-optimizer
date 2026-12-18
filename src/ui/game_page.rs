@@ -19,7 +19,7 @@ const PAD: f32 = 40.0;
 const ROW_HEIGHT: f32 = 76.0;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-enum Show {
+pub(super) enum Show {
     #[default]
     Locked,
     Unlocked,
@@ -27,7 +27,7 @@ enum Show {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-enum Sort {
+pub(super) enum Sort {
     /// Furthest along first.
     #[default]
     Closest,
@@ -73,7 +73,7 @@ impl ListSort {
 }
 
 impl Sort {
-    const ALL: [Sort; 7] = [
+    pub(super) const ALL: [Sort; 7] = [
         Sort::Closest,
         Sort::Easiest,
         Sort::Shortest,
@@ -83,7 +83,7 @@ impl Sort {
         Sort::Newest,
     ];
 
-    fn label(self) -> &'static str {
+    pub(super) fn label(self) -> &'static str {
         match self {
             Sort::Closest => "Closest to finish",
             Sort::Easiest => "Easiest first",
@@ -98,8 +98,8 @@ impl Sort {
 
 #[derive(Default)]
 pub struct State {
-    show: Show,
-    sort: Sort,
+    pub(super) show: Show,
+    pub(super) sort: Sort,
     list_sort: ListSort,
     search: String,
     focus_search: bool,
@@ -109,7 +109,7 @@ pub struct State {
 
 /// Order for the list: pinned first, then by the chosen sort. `minutes` is
 /// the AI's estimate of the play time an achievement still needs.
-fn order(
+pub(super) fn order(
     sort: Sort,
     a: &Achievement,
     b: &Achievement,
@@ -540,7 +540,7 @@ fn capitalize(text: &str) -> String {
 }
 
 /// "45 minutes", "31 hours".
-fn long_time(minutes: u64) -> String {
+pub(super) fn long_time(minutes: u64) -> String {
     match minutes {
         1 => "1 minute".to_owned(),
         0..60 => format!("{minutes} minutes"),
@@ -957,7 +957,7 @@ fn row(app: &mut App, ui: &mut Ui, appid: u32, item: &Achievement) -> Click {
 }
 
 /// How rare an achievement is, from the share of players who have it.
-fn rarity_word(percent: f32) -> &'static str {
+pub(super) fn rarity_word(percent: f32) -> &'static str {
     match percent {
         p if p < 5.0 => "VERY RARE",
         p if p < 20.0 => "RARE",
@@ -991,7 +991,7 @@ pub(super) fn count(value: f64) -> String {
 }
 
 /// "38%", or one decimal for rare achievements.
-fn percent(p: f32) -> String {
+pub(super) fn percent(p: f32) -> String {
     if p < 10.0 { format!("{p:.1}%") } else { format!("{p:.0}%") }
 }
 

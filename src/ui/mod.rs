@@ -12,6 +12,8 @@ mod optimize;
 mod path;
 mod settings_page;
 mod setup;
+mod term_game;
+mod term_settings;
 mod terminal;
 mod theme;
 mod unlock;
@@ -331,7 +333,8 @@ impl App {
                 .flatten(),
             sample_unlock: start.page.as_deref() == Some("unlock"),
             force_grid: start.page.as_deref() == Some("grid"),
-            force_terminal: start.page.as_deref() == Some("terminal"),
+            force_terminal: start.page.as_deref() == Some("terminal")
+                || std::env::var_os("STEAM_OPTIMIZER_LOOK").is_some_and(|look| look == "terminal"),
             launch: None,
             focus_top_search: false,
             reload_info: false,
@@ -1142,15 +1145,20 @@ impl eframe::App for App {
         }
         unlock::show(self, ui.ctx());
 
-        // The terminal test look: Home is one screen of text.
-        if self.page == Page::Home && (self.settings.terminal_look || self.force_terminal) && !self.force_grid {
+        // The terminal look: each of its screens is one page of text.
+        let terminal = (self.settings.terminal_look || self.force_terminal) && !self.force_grid;
+        if terminal && matches!(self.page, Page::Home | Page::Settings | Page::Game(_)) {
             if self.last_page != Some((self.page, self.game_tab.1)) {
                 self.last_page = Some((self.page, self.game_tab.1));
                 theme::restart_enter(ui.ctx());
             }
             egui::CentralPanel::default().frame(egui::Frame::new().fill(terminal::PAGE)).show(ui, |ui| {
                 ui.multiply_opacity(theme::enter(ui, 0));
-                terminal::show(self, ui);
+                match self.page {
+                    Page::Settings => term_settings::show(self, ui),
+                    Page::Game(appid) => term_game::show(self, ui, appid),
+                    _ => terminal::show(self, ui),
+                }
             });
             return;
         }
