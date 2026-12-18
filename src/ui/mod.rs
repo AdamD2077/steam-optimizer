@@ -12,6 +12,7 @@ mod optimize;
 mod path;
 mod settings_page;
 mod setup;
+mod terminal;
 mod theme;
 mod unlock;
 
@@ -175,6 +176,7 @@ pub struct App {
     sample_unlock: bool,
     /// Show the test look for this run, whatever Settings says.
     force_grid: bool,
+    force_terminal: bool,
     /// The game last asked to start, when, and how that went.
     launch: Option<(u32, Result<Instant, String>)>,
     focus_top_search: bool,
@@ -329,6 +331,7 @@ impl App {
                 .flatten(),
             sample_unlock: start.page.as_deref() == Some("unlock"),
             force_grid: start.page.as_deref() == Some("grid"),
+            force_terminal: start.page.as_deref() == Some("terminal"),
             launch: None,
             focus_top_search: false,
             reload_info: false,
@@ -1138,6 +1141,19 @@ impl eframe::App for App {
             self.unlocks.extend(unlock::Unlock::sample(self));
         }
         unlock::show(self, ui.ctx());
+
+        // The terminal test look: Home is one screen of text.
+        if self.page == Page::Home && (self.settings.terminal_look || self.force_terminal) && !self.force_grid {
+            if self.last_page != Some((self.page, self.game_tab.1)) {
+                self.last_page = Some((self.page, self.game_tab.1));
+                theme::restart_enter(ui.ctx());
+            }
+            egui::CentralPanel::default().frame(egui::Frame::new().fill(terminal::PAGE)).show(ui, |ui| {
+                ui.multiply_opacity(theme::enter(ui, 0));
+                terminal::show(self, ui);
+            });
+            return;
+        }
 
         // The test look: Home is only the grid, with no bars around it.
         if self.page == Page::Home && (self.settings.test_look || self.force_grid) {

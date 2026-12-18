@@ -226,7 +226,22 @@ fn about(app: &mut App, ui: &mut Ui) {
                  the usual Home back.",
             );
         });
+        let mut terminal = app.settings.terminal_look;
+        rows.add(ui, "Test look: terminal", "Home becomes a text screen: list, facts, keys", |ui| {
+            theme::switch(ui, &mut terminal, "Test look: terminal").on_hover_text(
+                "An experiment. Home shows the library as a terminal screen: games on the left, the \
+                 selected game's facts on the right. j/k or the arrows move, Enter plays, O optimizes, \
+                 A opens achievements, S opens Settings. Switch it off here to get the usual Home back.",
+            );
+        });
+        // One test look at a time: the one just switched on wins.
+        if terminal && !app.settings.terminal_look {
+            grid = false;
+        } else if grid && !app.settings.test_look {
+            terminal = false;
+        }
         app.settings.test_look = grid;
+        app.settings.terminal_look = terminal;
         version(app, ui, rows);
         app_menu(app, ui, rows);
         if let Some(dir) = paths::data_dir() {
