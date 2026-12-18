@@ -3,6 +3,7 @@
 
 mod game;
 mod game_page;
+mod grid;
 mod home;
 mod library;
 mod monitor;
@@ -172,6 +173,8 @@ pub struct App {
     last_page: Option<(Page, game::GameTab)>,
     /// `--screenshot <file> unlock`: show a sample pop-up.
     sample_unlock: bool,
+    /// Show the test look for this run, whatever Settings says.
+    force_grid: bool,
     /// The game last asked to start, when, and how that went.
     launch: Option<(u32, Result<Instant, String>)>,
     focus_top_search: bool,
@@ -325,6 +328,7 @@ impl App {
                 .then(|| spawn_pin_overlay(&["for", &std::process::id().to_string()]))
                 .flatten(),
             sample_unlock: start.page.as_deref() == Some("unlock"),
+            force_grid: start.page.as_deref() == Some("grid"),
             launch: None,
             focus_top_search: false,
             reload_info: false,
@@ -1134,6 +1138,19 @@ impl eframe::App for App {
             self.unlocks.extend(unlock::Unlock::sample(self));
         }
         unlock::show(self, ui.ctx());
+
+        // The test look: Home is only the grid, with no bars around it.
+        if self.page == Page::Home && (self.settings.test_look || self.force_grid) {
+            if self.last_page != Some((self.page, self.game_tab.1)) {
+                self.last_page = Some((self.page, self.game_tab.1));
+                theme::restart_enter(ui.ctx());
+            }
+            egui::CentralPanel::default().frame(egui::Frame::new().fill(grid::PAGE)).show(ui, |ui| {
+                ui.multiply_opacity(theme::enter(ui, 0));
+                grid::show(self, ui);
+            });
+            return;
+        }
 
         // The top of Home takes the focused game's colour.
         let bar_fill = match self.page {

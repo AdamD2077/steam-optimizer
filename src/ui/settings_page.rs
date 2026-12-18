@@ -218,6 +218,15 @@ fn play(app: &mut App, ui: &mut Ui) {
 fn about(app: &mut App, ui: &mut Ui) {
     let running = app.ai_busy();
     theme::list(ui, |ui, rows| {
+        let mut grid = app.settings.test_look;
+        rows.add(ui, "Test look: icon grid", "Home becomes a plain grid of games", |ui| {
+            theme::switch(ui, &mut grid, "Test look: icon grid").on_hover_text(
+                "An experiment. Home shows only your games as square tiles on a navy page, with a \
+                 gear for Settings. Arrow keys move, Enter opens a game. Switch it off here to get \
+                 the usual Home back.",
+            );
+        });
+        app.settings.test_look = grid;
         version(app, ui, rows);
         app_menu(app, ui, rows);
         if let Some(dir) = paths::data_dir() {
