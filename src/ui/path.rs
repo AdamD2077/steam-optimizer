@@ -313,6 +313,25 @@ pub(super) fn rebuild(app: &mut App, game: &Game, ctx: &egui::Context) {
     }
 }
 
+/// Have the AI write an achievement's guide again.
+pub(super) fn rewrite_guide(app: &mut App, game: &Game, id: &str, ctx: &egui::Context) {
+    app.path.open = Some(id.to_owned());
+    if unavailable(app).is_none() {
+        start(app, game, Kind::Guide(id.to_owned()), ctx);
+    }
+}
+
+/// Why a key that needs the AI cannot do anything right now.
+pub(super) fn blocked(app: &App) -> Option<&'static str> {
+    if let Some(reason) = unavailable(app) {
+        Some(reason)
+    } else if app.path.busy() {
+        Some("the AI is busy with another guide or path. wait for it, or cancel it with [C] where it runs.")
+    } else {
+        None
+    }
+}
+
 /// Open an achievement's guide, asking the AI for it when none is saved.
 pub(super) fn open_guide(app: &mut App, game: &Game, id: &str, ctx: &egui::Context) {
     app.path.open = Some(id.to_owned());

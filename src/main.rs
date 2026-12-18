@@ -449,7 +449,7 @@ fn run_gui(start: ui::Start) -> ExitCode {
             .with_title("Steam Optimizer")
             .with_app_id(paths::APP_NAME)
             .with_inner_size([1360.0, 900.0])
-            .with_min_inner_size([520.0, 400.0]),
+            .with_min_inner_size([1120.0, 700.0]),
         ..Default::default()
     };
     let result = eframe::run_native(

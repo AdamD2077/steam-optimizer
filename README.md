@@ -341,8 +341,10 @@ src/
   monitor/        MangoHud logging through launch options, log parser and
                   session statistics (log.rs), the report given to the agent
   install.rs      install optional tools through the package manager
-  ui/             theme, library grid, tabbed game page (Optimize, Monitor,
-                  Changes, Details), My PC page
+  ui/             the terminal look: Home (terminal.rs), a game's Achievements
+                  and path (term_game.rs), Optimize and its details
+                  (optimize.rs), Settings (term_settings.rs), covers, My PC,
+                  first-run setup, and the shared theme
 ```
 
 ## Later (designed for, not built)

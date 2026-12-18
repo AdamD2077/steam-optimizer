@@ -1,5 +1,5 @@
-//! The egui front end: Home, the library grid, a page per game and the
-//! "My PC" page, inside a shared top and bottom bar.
+//! The egui front end. Every screen is a terminal screen: Home, a game's
+//! Achievements and Optimize screens, Settings, the covers and "My PC".
 
 mod game;
 mod game_page;
@@ -176,13 +176,11 @@ pub struct App {
     last_page: Option<(Page, bool)>,
     /// `--screenshot <file> unlock`: show a sample pop-up.
     sample_unlock: bool,
-    /// Show the test look for this run, whatever Settings says.
     /// The game last asked to start, when, and how that went.
     launch: Option<(u32, Result<Instant, String>)>,
     /// When a game was last asked to start.
     launched: Option<Instant>,
     reload_info: bool,
-    /// The tab showing on a game page, and the game it belongs to.
     /// The game whose Optimize screen shows its details: every change
     /// with its diff and undo, the sessions, the log and the folders.
     details: Option<u32>,
@@ -559,6 +557,12 @@ impl App {
     /// Ask Steam, or Heroic, to start a game.
     fn play(&mut self, appid: u32) {
         let Some(game) = self.library.games.iter().find(|g| g.appid == appid) else { return };
+        // A second Enter does not start a second copy.
+        if game.heroic.is_none() && steam::config::is_game_running(appid) {
+            self.launch = Some((appid, Err("it is already running".to_owned())));
+            self.launched = Some(Instant::now());
+            return;
+        }
         let result = match &game.heroic {
             Some(entry) => crate::heroic::launch(entry),
             None => {
@@ -827,6 +831,8 @@ impl App {
 
     fn go_back(&mut self) {
         match self.page {
+            // The details close first: Back leaves one screen at a time.
+            Page::Tools(appid) if self.details == Some(appid) => self.details = None,
             Page::Tools(appid) if self.tools_from_game => self.page = Page::Game(appid),
             Page::Tools(_) => {
                 self.page = self.back_to;
@@ -964,6 +970,14 @@ impl eframe::App for App {
         let details = self.details.is_some();
         let view = (self.page, details);
         if self.last_page != Some(view) {
+            // Nothing a screen was in the middle of follows the user out of it.
+            if let Some((Page::Tools(left), _)) = self.last_page.filter(|(page, _)| *page != self.page) {
+                optimize::leave_terminal(self, ui.ctx(), left);
+            }
+            if !matches!(self.page, Page::Game(_)) {
+                self.path.on = false;
+                self.path.select(None);
+            }
             self.last_page = Some(view);
             theme::restart_enter(ui.ctx());
         }
@@ -1014,6 +1028,7 @@ impl eframe::App for App {
                 }
             }
         });
+        terminal::end_frame(ui.ctx());
     }
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {

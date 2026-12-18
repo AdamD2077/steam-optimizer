@@ -9,7 +9,7 @@ use super::game_page::{count, long_time, order, percent, rarity_word, Show, Sort
 use super::path::{self, Status};
 use super::terminal::{self as term, CYAN, DIM, EDGE, GREEN, LABEL, MAGENTA, ON_GREEN, ORANGE, PAGE, RED, SIZE, TEXT, YELLOW};
 use super::{theme, App};
-use crate::agent::Route;
+use crate::agent::{Difficulty, Route};
 use crate::net::Job;
 use crate::steam::achievements::{Achievement, Achievements};
 use crate::steam::Game;
@@ -95,13 +95,15 @@ fn achievements(app: &mut App, ui: &mut Ui, game: &Game, list: Option<&Achieveme
     let mut to_path = free && term::pressed(ui, Key::P);
     let mut next_show = free && term::pressed(ui, Key::Tab);
     let mut next_sort = free && term::pressed(ui, Key::S);
-    let guide = free && term::pressed(ui, Key::G);
-    let pin = free && term::pressed(ui, Key::I);
+    let mut guide = free && term::pressed(ui, Key::G);
+    let mut pin = free && term::pressed(ui, Key::I);
     let cancel = free && term::pressed(ui, Key::C);
     let check = free && term::pressed(ui, Key::V);
+    let rewrite = free && term::pressed(ui, Key::W);
+    let reveal = free && term::pressed(ui, Key::H);
     // Ludusavi is asked by Steam id, which a Heroic game has not.
     let can_back_up = game.on_steam() && app.scan.as_ref().is_some_and(|scan| scan.tools.ludusavi.installed);
-    let back_up = can_back_up && free && term::pressed(ui, Key::B);
+    let mut back_up = can_back_up && free && term::pressed(ui, Key::B);
 
     let Some(list) = list else {
         let words = if game.on_steam() {
@@ -232,7 +234,17 @@ fn achievements(app: &mut App, ui: &mut Ui, game: &Game, list: Option<&Achieveme
         term::text(ui, Pos2::new(inner.left(), y + 10.0), Align2::LEFT_CENTER, "SELECTED", SIZE, LABEL);
         y += 34.0;
         y += term::wrapped(ui, Pos2::new(inner.left(), y), width, &item.name, 24.0, ORANGE) + 12.0;
-        let description = if !item.description.is_empty() {
+        // A hidden one keeps its secret until it is unlocked or asked for.
+        let reveal_id = egui::Id::unique(("terminal-reveal", appid, &item.id));
+        let mut revealed = ui.ctx().data(|data| data.get_temp::<bool>(reveal_id)).unwrap_or(false);
+        if reveal && item.hidden {
+            revealed = !revealed;
+            ui.ctx().data_mut(|data| data.insert_temp(reveal_id, revealed));
+        }
+        let secret = item.hidden && !item.unlocked() && !revealed;
+        let description = if secret && !item.description.is_empty() {
+            "Hidden. [H] reveals what it is."
+        } else if !item.description.is_empty() {
             item.description.as_str()
         } else if item.hidden {
             "Hidden until it is unlocked."
@@ -268,7 +280,19 @@ fn achievements(app: &mut App, ui: &mut Ui, game: &Game, list: Option<&Achieveme
         // Its AI guide, when one is open.
         if app.path.is_open(&item.id) {
             y += 10.0;
-            let painter = ui.painter().with_clip_rect(Rect::from_min_max(Pos2::new(inner.left(), y), Pos2::new(inner.right(), foot - 8.0)));
+            // The guide scrolls inside its pane: the wheel, or Page Up and Down.
+            let view = Rect::from_min_max(Pos2::new(inner.left(), y), Pos2::new(inner.right(), foot - 8.0));
+            let scroll_id = egui::Id::unique(("terminal-guide-scroll", appid, &item.id));
+            let mut offset = ui.ctx().data(|data| data.get_temp::<f32>(scroll_id)).unwrap_or(0.0);
+            if ui.rect_contains_pointer(right) {
+                offset -= ui.input(|i| i.smooth_scroll_delta.y);
+            }
+            if free {
+                offset += view.height() * 0.8 * (f32::from(u8::from(term::pressed(ui, Key::PageDown))) - f32::from(u8::from(term::pressed(ui, Key::PageUp))));
+            }
+            let top = y;
+            y -= offset.max(0.0);
+            let painter = ui.painter().with_clip_rect(view);
             let mut write = |words: &str, color| {
                 let galley = painter.layout(words.to_owned(), theme::mono(SIZE), color, width);
                 let height = galley.size().y;
@@ -294,6 +318,14 @@ fn achievements(app: &mut App, ui: &mut Ui, game: &Game, list: Option<&Achieveme
                 }
                 for (number, step) in guide.steps.iter().enumerate() {
                     write(&format!("{}. {step}", number + 1), TEXT);
+                }
+                let mut facts = vec![guide.difficulty.label().to_owned()];
+                if let Some(minutes) = guide.minutes.filter(|m| *m > 0) {
+                    facts.insert(0, format!("≈ {}", path::about(minutes)));
+                }
+                write(&format!("{} · [W] writes it again", facts.join(" · ")), DIM);
+                for source in &guide.sources {
+                    write(&source.url, CYAN);
                 }
             } else if let Some(reason) = path::unavailable(app) {
                 write(reason, ORANGE);
@@ -329,17 +361,28 @@ fn achievements(app: &mut App, ui: &mut Ui, game: &Game, list: Option<&Achieveme
                 }
                 None => write("[V] has the AI read your save and list what is left. The save is not changed.", DIM),
             }
+            // Keep the scroll inside what there is to read.
+            let content = y + offset.max(0.0) - top;
+            let most = (content - view.height()).max(0.0);
+            let offset = offset.clamp(0.0, most);
+            ui.ctx().data_mut(|data| data.insert_temp(scroll_id, offset));
+            if offset < most {
+                let fade = Rect::from_min_max(Pos2::new(view.left(), view.bottom() - 22.0), view.max);
+                ui.painter().rect_filled(fade, 0.0, PAGE);
+                term::text(ui, fade.left_center(), Align2::LEFT_CENTER, "scroll or [PgDn] for more", SIZE, DIM);
+            }
         }
 
         ui.painter().hline(inner.x_range(), foot, Stroke::new(1.0, EDGE));
         let mut x = inner.left();
-        for (key, what) in [("[G]", if item.unlocked() { "" } else { "AI guide" }), ("[I]", "pin over the game")] {
-            if what.is_empty() {
-                continue;
-            }
-            let drawn = term::text(ui, Pos2::new(x, foot + 22.0), Align2::LEFT_CENTER, key, SIZE, ORANGE);
-            x = term::text(ui, Pos2::new(drawn.right() + 10.0, foot + 22.0), Align2::LEFT_CENTER, what, SIZE, DIM).right() + 24.0;
+        if !item.unlocked() {
+            let (end, clicked) = term::key(ui, Pos2::new(x, foot + 22.0), "[G]", "AI guide", DIM);
+            guide |= clicked;
+            x = end + 24.0;
         }
+        let (end, clicked) = term::key(ui, Pos2::new(x, foot + 22.0), "[I]", "pin over the game", DIM);
+        pin |= clicked;
+        x = end + 24.0;
         if can_back_up {
             let words = match (&app.save_job, &app.save_result) {
                 (Some((id, _)), _) if *id == appid => ("backing up saves…".to_owned(), ORANGE),
@@ -347,14 +390,13 @@ fn achievements(app: &mut App, ui: &mut Ui, game: &Game, list: Option<&Achieveme
                 (_, Some((id, Err(error)))) if *id == appid => (format!("saves were not backed up. {error}"), RED),
                 _ => ("back up saves".to_owned(), DIM),
             };
-            let drawn = term::text(ui, Pos2::new(x, foot + 22.0), Align2::LEFT_CENTER, "[B]", SIZE, ORANGE);
-            let room = Rect::from_min_max(Pos2::new(drawn.right() + 10.0, foot + 10.0), Pos2::new(inner.right(), foot + 34.0));
-            term::clipped(ui, room, &words.0, SIZE, words.1);
+            let (_, clicked) = term::key(ui, Pos2::new(x, foot + 22.0), "[B]", &words.0, words.1);
+            back_up |= clicked;
         }
         if done < total {
             let offer = if app.saved(appid).route.is_some() { "shows the order to do them in." } else { "builds an order to do them in." };
-            let drawn = term::text(ui, Pos2::new(inner.left(), foot + 50.0), Align2::LEFT_CENTER, "[P]", SIZE, ORANGE);
-            term::text(ui, Pos2::new(drawn.right() + 10.0, foot + 50.0), Align2::LEFT_CENTER, offer, SIZE, DIM);
+            let (_, clicked) = term::key(ui, Pos2::new(inner.left(), foot + 50.0), "[P]", offer, DIM);
+            to_path |= clicked;
         }
     }
 
@@ -386,11 +428,20 @@ fn achievements(app: &mut App, ui: &mut Ui, game: &Game, list: Option<&Achieveme
         app.game_view.sort = Sort::ALL[(at + 1) % Sort::ALL.len()];
     }
     if let Some(item) = item {
+        let saved = app.saved(appid).guides.contains_key(&item.id);
         if guide && !item.unlocked() {
             if app.path.is_open(&item.id) {
                 app.path.select(None);
+            } else if let Some(reason) = path::blocked(app).filter(|_| !saved) {
+                term::say(ui, reason);
             } else {
                 path::open_guide(app, game, &item.id, ui.ctx());
+            }
+        }
+        if rewrite && saved && app.path.is_open(&item.id) {
+            match path::blocked(app) {
+                Some(reason) => term::say(ui, reason),
+                None => path::rewrite_guide(app, game, &item.id, ui.ctx()),
             }
         }
         if pin {
@@ -402,13 +453,19 @@ fn achievements(app: &mut App, ui: &mut Ui, game: &Game, list: Option<&Achieveme
         path::cancel(app);
     }
     if let Some(item) = item.filter(|item| check && app.path.is_open(&item.id)) {
-        path::check_save(app, game, &item.id, ui.ctx());
+        match path::blocked(app) {
+            Some(reason) => term::say(ui, reason),
+            None => path::check_save(app, game, &item.id, ui.ctx()),
+        }
     }
     if back_up {
         app.start_save_backup(appid, ui.ctx());
     }
     if to_path {
-        toggle_path(app, ui, game);
+        match path::blocked(app).filter(|_| app.saved(appid).route.is_none()) {
+            Some(reason) => term::say(ui, reason),
+            None => toggle_path(app, ui, game),
+        }
     }
     leave(app, appid, play, optimize, back);
     term::follow(app, screen.crumb, Some(appid));
@@ -465,7 +522,7 @@ fn route(app: &mut App, ui: &mut Ui, game: &Game, list: &Achievements) {
     let mut guide = free && term::pressed(ui, Key::G);
     let mut cancel = free && term::pressed(ui, Key::C);
     let back = free && term::pressed(ui, Key::Escape);
-    let body = screen.body;
+    let mut body = screen.body;
     let working = match path::status(app, appid, None) {
         Status::Working(line) => {
             term::wrapped(ui, body.min + egui::vec2(0.0, 8.0), body.width(), &line, SIZE, ORANGE);
@@ -476,6 +533,8 @@ fn route(app: &mut App, ui: &mut Ui, game: &Game, list: &Achievements) {
         Status::Failed(message) => {
             let height = term::wrapped(ui, body.min + egui::vec2(0.0, 8.0), body.width(), &format!("the path was not created: {message}"), SIZE, RED);
             term::text(ui, body.min + egui::vec2(0.0, 30.0 + height), Align2::LEFT_CENTER, "[R] tries again.", SIZE, DIM);
+            // The path that is still saved is drawn under the message, not through it.
+            body.min.y += height + 56.0;
             false
         }
         Status::Idle => false,
@@ -566,7 +625,7 @@ fn route(app: &mut App, ui: &mut Ui, game: &Game, list: &Achievements) {
             for (index, (stop, cell)) in route.stops.iter().zip(&cells).enumerate() {
                 let Some(item) = items.get(stop.id.as_str()) else { continue };
                 let rect = rect_of(*cell);
-                let response = ui.interact(rect, ui.scope_id().with(("stop", index)), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
+                let response = ui.interact(rect, ui.scope_id().with(("stop", index)), Sense::CLICK).on_hover_cursor(egui::CursorIcon::PointingHand);
                 response.widget_info(|| egui::WidgetInfo::selected(egui::Role::RadioButton, true, index == selected, &item.name));
                 if response.clicked() {
                     selected = index;
@@ -604,9 +663,21 @@ fn route(app: &mut App, ui: &mut Ui, game: &Game, list: &Achievements) {
                     }
                     facts.join(" · ")
                 };
-                term::clipped(ui, line_at(20.0, 18.0), &facts, 13.0, main);
+                // How hard a stop is shows as a colour; one that can be lost shows red.
+                let tone = if is_next || item.unlocked() {
+                    main
+                } else if stop.missable {
+                    RED
+                } else {
+                    match stop.difficulty {
+                        Difficulty::Easy => GREEN,
+                        Difficulty::Medium => YELLOW,
+                        Difficulty::Hard => RED,
+                    }
+                };
+                term::clipped(ui, line_at(20.0, 18.0), &facts, 13.0, tone);
                 let group = if is_next { format!("NEXT · {}", stop.group.to_uppercase()) } else { stop.group.to_uppercase() };
-                term::clipped(ui, line_at(38.0, 16.0), &group, 12.0, quiet);
+                term::clipped(ui, line_at(38.0, 16.0), &group, 12.0, if is_next || item.unlocked() { quiet } else { LABEL });
             }
         });
         more = scrolled.state.clamped_offset().x + scrolled.inner_rect.width() < scrolled.content_size.x - 1.0;
@@ -616,7 +687,9 @@ fn route(app: &mut App, ui: &mut Ui, game: &Game, list: &Achievements) {
             app.path.select(Some(stop.id.clone()));
             let top = chart.bottom() + 10.0;
             let first = Rect::from_min_size(Pos2::new(body.left(), top), egui::vec2(body.width(), 22.0));
-            let words = if item.description.is_empty() { item.name.clone() } else { format!("{} · {}", item.name, item.description) };
+            // A hidden one keeps its secret here too.
+            let secret = item.hidden && !item.unlocked();
+            let words = if item.description.is_empty() || secret { item.name.clone() } else { format!("{} · {}", item.name, item.description) };
             term::clipped(ui, first, &words, SIZE, TEXT);
             term::clipped(ui, first.translate(egui::vec2(0.0, 24.0)), &stop.note, SIZE, DIM);
         }
@@ -644,7 +717,10 @@ fn route(app: &mut App, ui: &mut Ui, game: &Game, list: &Achievements) {
         path::cancel(app);
     }
     if rebuild && !working {
-        path::rebuild(app, game, ui.ctx());
+        match path::blocked(app) {
+            Some(reason) => term::say(ui, reason),
+            None => path::rebuild(app, game, ui.ctx()),
+        }
     }
     if guide && !working {
         if let Some(id) = app.path.selected().map(str::to_owned) {
@@ -653,10 +729,11 @@ fn route(app: &mut App, ui: &mut Ui, game: &Game, list: &Achievements) {
             app.game_view.show = Show::All;
             path::open_guide(app, game, &id, ui.ctx());
         }
-    } else if to_list {
+    } else if to_list || back {
+        // Escape goes back one step: to the list the path was opened from.
         app.path.on = false;
         app.path.select(None);
     }
-    leave(app, appid, play && !working, false, back);
+    leave(app, appid, play && !working, false, false);
     term::follow(app, screen.crumb, Some(appid));
 }

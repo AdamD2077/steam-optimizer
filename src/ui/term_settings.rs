@@ -110,7 +110,7 @@ fn rows(app: &App) -> Vec<Row> {
             "",
             (format!("< {name} >"), CYAN),
             Kind::Model,
-            "The model the chosen AI runs. To type another model's name, use the standard look.",
+            "The model the chosen AI runs. To type another model's name, open a game's details: [D] on its Optimize screen, then AI settings.",
             !busy,
         );
     }
@@ -370,9 +370,13 @@ pub fn show(app: &mut App, ui: &mut Ui) {
             y += ROW;
             let picked = index == selected;
             let (response, main, quiet) = term::row(ui, rect, ("setting", index), picked, row.label);
+            // The first click picks the row and shows what it does; a click
+            // on the row that is already picked changes it.
             if response.clicked() {
+                if picked {
+                    chosen = Some((row.kind, 0));
+                }
                 selected = index;
-                chosen = Some((row.kind, 0));
             }
             let middle = rect.center().y;
             let mut x = rect.left();

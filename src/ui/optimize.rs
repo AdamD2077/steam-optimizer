@@ -2576,6 +2576,16 @@ fn graphics_flag(appid: u32) -> egui::Id {
     egui::Id::unique(("terminal-graphics", appid))
 }
 
+/// Leaving a game's Optimize screen: the graphics settings close, and a
+/// question that was waiting for an answer is dropped.
+pub(super) fn leave_terminal(app: &mut App, ctx: &egui::Context, appid: u32) {
+    ctx.data_mut(|data| data.remove::<bool>(graphics_flag(appid)));
+    if app.wants_start == Some(appid) {
+        app.wants_start = None;
+        app.wants_fix = false;
+    }
+}
+
 pub(super) fn terminal_page(app: &mut App, ui: &mut Ui, game: &Game) -> bool {
     use super::terminal::{self as term, CYAN, DIM, EDGE, GREEN, LABEL, MAGENTA, ON_GREEN, ORANGE, RED, SIZE, TEXT};
     use egui::{Align2, Key, Pos2};
@@ -2713,7 +2723,7 @@ pub(super) fn terminal_page(app: &mut App, ui: &mut Ui, game: &Game) -> bool {
                 let words = match &busy_elsewhere {
                     Some(name) => format!("{name} is being optimized. Start this one when it is done."),
                     None if app.scan.is_none() => "Waiting for the system scan to finish.".to_owned(),
-                    None => "The AI researches this game for your hardware, reads its config files and works out settings for five levels between performance and quality. A few minutes. Nothing changes until you press apply.".to_owned(),
+                    None => "The AI researches this game for your hardware, reads its config files and works out settings for five levels between performance and quality. A few minutes. No file is changed until you press apply; the launch switches below save as you flip them, and each can be undone.".to_owned(),
                 };
                 y += term::wrapped(ui, Pos2::new(inner.left(), y), inner.width(), &words, SIZE, TEXT) + 16.0;
                 enter = "find the best settings";
@@ -2840,7 +2850,7 @@ pub(super) fn terminal_page(app: &mut App, ui: &mut Ui, game: &Game) -> bool {
                     egui::vec2(width - 12.0, 40.0),
                 );
                 let response = ui
-                    .interact(cell, ui.scope_id().with(("switch", index)), egui::Sense::click())
+                    .interact(cell, ui.scope_id().with(("switch", index)), egui::Sense::CLICK)
                     .on_hover_cursor(egui::CursorIcon::PointingHand)
                     .on_hover_text(switch.hint);
                 response.widget_info(|| egui::WidgetInfo::selected(egui::Role::CheckBox, !closing, switch.on, switch.label));
@@ -2942,7 +2952,7 @@ pub(super) fn terminal_page(app: &mut App, ui: &mut Ui, game: &Game) -> bool {
                 term::wrapped(ui, Pos2::new(inner.left(), y), inner.width(), finding, SIZE, MAGENTA);
             }
             if can_analyze {
-                keys.push(("[N]", "analyze this session".to_owned(), Do::Analyze, Key::N));
+                keys.push(("[N]", "analyze".to_owned(), Do::Analyze, Key::N));
             }
         }
         other => {

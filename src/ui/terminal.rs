@@ -179,7 +179,7 @@ pub fn show(app: &mut App, ui: &mut Ui) {
         let id = ui.scope_id().with(("hint", what));
         let width = drawn.width() + 10.0 + what.len() as f32 * SIZE * 0.6;
         let hit = Rect::from_min_size(Pos2::new(start, bottom - 14.0), egui::vec2(width, 28.0));
-        let response = ui.interact(hit, id, Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
+        let response = ui.interact(hit, id, Sense::CLICK).on_hover_cursor(CursorIcon::PointingHand);
         response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, what));
         let color = if response.hovered() { GREEN } else { TEXT };
         let word = text(ui, Pos2::new(drawn.right() + 10.0, bottom), Align2::LEFT_CENTER, what, SIZE, color);
@@ -188,7 +188,9 @@ pub fn show(app: &mut App, ui: &mut Ui) {
         }
         x = word.right() + 30.0;
     }
-    text(ui, Pos2::new(full.right(), bottom), Align2::RIGHT_CENTER, "j/k move", SIZE, DIM);
+    if x < full.right() - 90.0 {
+        text(ui, Pos2::new(full.right(), bottom), Align2::RIGHT_CENTER, "j/k move", SIZE, DIM);
+    }
 
     let body = Rect::from_min_max(Pos2::new(full.left(), top + 30.0), Pos2::new(full.right(), bottom - 30.0));
     let total = app.library.games.len();
@@ -321,7 +323,7 @@ pub fn show(app: &mut App, ui: &mut Ui) {
         ui.painter().rect_filled(bar, 0.0, GREEN);
         for (position, game_no) in list.iter().enumerate() {
             let game = &app.library.games[*game_no];
-            let (rect, response) = ui.allocate_exact_size(egui::vec2(ui.available_width(), ROW), Sense::click());
+            let (rect, response) = ui.allocate_exact_size(egui::vec2(ui.available_width(), ROW), Sense::CLICK);
             let response = response.on_hover_cursor(CursorIcon::PointingHand);
             response.widget_info(|| egui::WidgetInfo::selected(egui::Role::RadioButton, true, position == selected, &game.name));
             if response.clicked() {
@@ -435,6 +437,15 @@ pub fn show(app: &mut App, ui: &mut Ui) {
         text(ui, Pos2::new(inner.left() + 178.0, y), Align2::LEFT_CENTER, value, SIZE, *color);
         y += 34.0;
     }
+    // What the AI made of the last recorded session.
+    if info.new_session || info.finding.is_some() {
+        let words = match &info.finding {
+            Some(finding) => finding.clone(),
+            None => "new session recorded. [O] opens it.".to_owned(),
+        };
+        y += 6.0;
+        y += wrapped(ui, Pos2::new(inner.left(), y - 10.0), inner.width(), &words, SIZE, MAGENTA);
+    }
 
     // The games nearest to all achievements, with how far each has come.
     let games = &app.library.games;
@@ -508,7 +519,7 @@ pub(super) fn screen(app: &App, ui: &Ui, path: &str, right: Option<&str>) -> Scr
     let glyph = SIZE * 0.6;
     let link = |ui: &Ui, x: f32, words: &str, index: usize, color: Color32| {
         let hit = Rect::from_min_size(Pos2::new(x, top - 13.0), egui::vec2(words.chars().count() as f32 * glyph, 26.0));
-        let response = ui.interact(hit, ui.scope_id().with(("crumb", index, words.len())), Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
+        let response = ui.interact(hit, ui.scope_id().with(("crumb", index, words.len())), Sense::CLICK).on_hover_cursor(CursorIcon::PointingHand);
         response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Link, true, words));
         let drawn = text(ui, Pos2::new(x, top), Align2::LEFT_CENTER, words, SIZE, if response.hovered() { GREEN } else { color });
         if response.hovered() {
@@ -539,6 +550,15 @@ pub(super) fn screen(app: &App, ui: &Ui, path: &str, right: Option<&str>) -> Scr
     match right {
         Some(_) if launch_note(app).is_some() => machine(app, ui, Pos2::new(full.right(), top)),
         Some(right) => {
+            // Cut short rather than run into the path.
+            let room = (((full.right() - x - 28.0) / glyph).max(0.0)) as usize;
+            let cut: String;
+            let right = if right.chars().count() > room {
+                cut = right.chars().take(room.saturating_sub(1)).chain(['…']).collect();
+                if room < 4 { "" } else { cut.as_str() }
+            } else {
+                right
+            };
             text(ui, Pos2::new(full.right(), top), Align2::RIGHT_CENTER, right, SIZE, DIM);
         }
         None => machine(app, ui, Pos2::new(full.right(), top)),
@@ -593,13 +613,32 @@ impl Screen {
         let mut clicked = None;
         let mut x = self.full.left();
         let y = self.bottom;
+        let glyph = SIZE * 0.6;
+        // Something a key could not do just now is said above the keys.
+        if let Some((words, at)) = ui.ctx().data(|data| data.get_temp::<(String, f64)>(said_id())) {
+            if ui.input(|i| i.time) - at < 4.0 {
+                text(ui, Pos2::new(self.full.left(), y - 40.0), Align2::LEFT_CENTER, &words, SIZE, ORANGE);
+                ui.ctx().request_repaint_after(std::time::Duration::from_secs(1));
+            }
+        }
+        // The keys share the line with the text on the right: when they
+        // would meet, the gaps close up, and then the last keys give way.
+        let width = |key: &str, what: &str| match key.strip_prefix('!') {
+            Some(key) => (key.chars().count() + what.chars().count() + 1) as f32 * glyph + 36.0,
+            None => (key.chars().count() + what.chars().count()) as f32 * glyph + 10.0,
+        };
+        let end = self.full.right() - right.chars().count() as f32 * glyph - 24.0;
+        let wide: f32 = keys.iter().map(|(key, what)| width(key, what)).sum();
+        let gap = if keys.len() > 1 { ((end - x - wide) / (keys.len() - 1) as f32).clamp(12.0, 28.0) } else { 28.0 };
         for (index, (key, what)) in keys.iter().enumerate() {
+            if x + width(key, what) > end && index > 0 {
+                break;
+            }
             let id = ui.scope_id().with(("hint", index));
-            let glyph = SIZE * 0.6;
             if let Some(key) = key.strip_prefix('!') {
                 let label = format!("{key} {what}");
                 let rect = Rect::from_min_size(Pos2::new(x, y - 22.0), egui::vec2(label.chars().count() as f32 * glyph + 36.0, 44.0));
-                let response = ui.interact(rect, id, Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
+                let response = ui.interact(rect, id, Sense::CLICK).on_hover_cursor(CursorIcon::PointingHand);
                 response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &label));
                 let fill = if response.hovered() { theme::mix(ORANGE, Color32::WHITE, 0.2) } else { ORANGE };
                 ui.painter().rect_filled(rect, 0.0, fill);
@@ -607,12 +646,11 @@ impl Screen {
                 if response.clicked() {
                     clicked = Some(index);
                 }
-                x = rect.right() + 28.0;
+                x = rect.right() + gap;
                 continue;
             }
-            let width = (key.chars().count() + what.chars().count()) as f32 * glyph + 10.0;
-            let hit = Rect::from_min_size(Pos2::new(x, y - 14.0), egui::vec2(width, 28.0));
-            let response = ui.interact(hit, id, Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
+            let hit = Rect::from_min_size(Pos2::new(x, y - 14.0), egui::vec2(width(key, what), 28.0));
+            let response = ui.interact(hit, id, Sense::CLICK).on_hover_cursor(CursorIcon::PointingHand);
             response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, *what));
             let drawn = text(ui, Pos2::new(x, y), Align2::LEFT_CENTER, key, SIZE, ORANGE);
             let color = if response.hovered() { GREEN } else { TEXT };
@@ -620,11 +658,51 @@ impl Screen {
             if response.clicked() {
                 clicked = Some(index);
             }
-            x = word.right() + 28.0;
+            x = word.right() + gap;
         }
-        text(ui, Pos2::new(self.full.right(), y), Align2::RIGHT_CENTER, right, SIZE, DIM);
+        // "[Esc] back" on the right can be clicked: it presses Escape.
+        let escape = right.contains("[Esc]");
+        let size = egui::vec2(right.chars().count() as f32 * glyph, 28.0);
+        let hit = Rect::from_min_size(Pos2::new(self.full.right() - size.x, y - 14.0), size);
+        let hovered = escape && {
+            let response = ui.interact(hit, ui.scope_id().with("hint-escape"), Sense::CLICK).on_hover_cursor(CursorIcon::PointingHand);
+            response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "back"));
+            if response.clicked() {
+                ui.ctx().data_mut(|data| data.insert_temp(escape_id(), true));
+                ui.ctx().request_repaint();
+            }
+            response.hovered()
+        };
+        text(ui, Pos2::new(self.full.right(), y), Align2::RIGHT_CENTER, right, SIZE, if hovered { GREEN } else { DIM });
         clicked
     }
+}
+
+fn said_id() -> egui::Id {
+    egui::Id::unique("terminal-said")
+}
+
+fn escape_id() -> egui::Id {
+    egui::Id::unique("terminal-escape-clicked")
+}
+
+/// Tell the user why a key did nothing; shown above the keys for a moment.
+pub(super) fn say(ui: &Ui, words: &str) {
+    let now = ui.input(|i| i.time);
+    ui.ctx().data_mut(|data| data.insert_temp(said_id(), (words.to_owned(), now)));
+}
+
+/// A key and what it does, inside a screen; can be clicked. Returns where
+/// it ended and whether it was clicked.
+pub(super) fn key(ui: &Ui, pos: Pos2, key: &str, what: &str, color: Color32) -> (f32, bool) {
+    let glyph = SIZE * 0.6;
+    let size = egui::vec2((key.chars().count() + what.chars().count()) as f32 * glyph + 10.0, 26.0);
+    let hit = Rect::from_min_size(Pos2::new(pos.x, pos.y - 13.0), size);
+    let response = ui.interact(hit, ui.scope_id().with(("key", key)), Sense::CLICK).on_hover_cursor(CursorIcon::PointingHand);
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, what));
+    let drawn = text(ui, pos, Align2::LEFT_CENTER, key, SIZE, ORANGE);
+    let end = text(ui, Pos2::new(drawn.right() + 10.0, pos.y), Align2::LEFT_CENTER, what, SIZE, if response.hovered() { GREEN } else { color });
+    (end.right(), response.clicked())
 }
 
 /// A bordered box, and the room inside it.
@@ -649,7 +727,7 @@ pub(super) fn split(body: Rect, right: f32) -> (Rect, Rect) {
 /// whether it was clicked and the colours for its text and its quiet text.
 pub(super) fn row(ui: &Ui, rect: Rect, id: impl std::hash::Hash + std::fmt::Debug, picked: bool, name: &str) -> (egui::Response, Color32, Color32) {
     let hit = rect.expand2(egui::vec2(10.0, 0.0));
-    let response = ui.interact(hit, ui.scope_id().with(id), Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
+    let response = ui.interact(hit, ui.scope_id().with(id), Sense::CLICK).on_hover_cursor(CursorIcon::PointingHand);
     response.widget_info(|| egui::WidgetInfo::selected(egui::Role::RadioButton, true, picked, name));
     if picked {
         ui.painter().rect_filled(hit, 0.0, GREEN);
@@ -696,11 +774,28 @@ pub(super) fn bar_in(ui: &Ui, rect: Rect, fraction: f32, color: Color32) {
 
 /// Keys belong to the screen only while nothing is being typed into.
 pub(super) fn keys_free(ui: &Ui) -> bool {
-    ui.memory(|m| m.focused().is_none())
+    // Escape takes the focus off a text field before the screen is drawn,
+    // so a field that had it when the last frame ended still counts.
+    let had = ui.ctx().data(|data| data.get_temp::<bool>(typing_id())).unwrap_or(false);
+    !had && ui.memory(|m| m.focused().is_none())
+}
+
+fn typing_id() -> egui::Id {
+    egui::Id::unique("terminal-typing")
+}
+
+/// Called when a frame ends: remember whether something was being typed into.
+pub(super) fn end_frame(ctx: &egui::Context) {
+    let typing = ctx.memory(|m| m.focused().is_some());
+    ctx.data_mut(|data| data.insert_temp(typing_id(), typing));
 }
 
 /// A key pressed with no modifier, taken so nothing else acts on it.
 pub(super) fn pressed(ui: &Ui, key: Key) -> bool {
+    // A click on "[Esc] back" counts as the key.
+    if key == Key::Escape && ui.ctx().data_mut(|data| data.remove_temp::<bool>(escape_id())).unwrap_or(false) {
+        return true;
+    }
     ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, key))
 }
 
